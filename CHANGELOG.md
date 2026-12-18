@@ -56,6 +56,16 @@ error and switches to the marker instead of printing a plausible hour. With no
   `Kolkata iso` (5) — they asserted a capability the runtime does not have;
   `empty spec -> local reader` and `local reader parts` (2) — replaced by
   "empty refuses" and "local-via-host equals the shifted UTC read".
+- **Re-scoped, not weakened**: the F2/F4 "a system install does not touch `Http`"
+  legs asserted `lines.length === 0` over the whole log
+  (`assert(noHttpReport.lines.length === 0, …)`, `assert(idleReport.lines.length === 0, …)`).
+  A healthy setup now legitimately logs its zone diagnostic, so those two became
+  `httpLines(…)`/`complaintLines(…)` — the claim is about `Http`, and asking it of the
+  Http lines is both narrower and honest. The complaint matcher deliberately does not
+  key on the bare token `System.UtcOffset`, because the informational sandbox note
+  names that service and would otherwise make the assertion depend on the machine's
+  zone. Replaced by two stronger assertions: zero `Http` lines, and zero error/warn
+  lines on a healthy install.
 - **Carried unchanged**: fixed-offset maths and its gate rejections, UTC/utc
   equivalence, token-pattern literals, every `toEpoch`/`parseTimePayload` shape, the
   whole network-clock state machine, the footer branches, the `sessionId` fallback,

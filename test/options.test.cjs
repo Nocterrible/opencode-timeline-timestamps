@@ -10,12 +10,12 @@
 // import fails here instead of shipping.
 //
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
-// 16i-16m/18 are the 0.2.1 timezone fix. SIZE: this file is ~780 lines, over the
+// 16i-16m/18 are the 0.2.1 timezone fix. SIZE: this file is over 800 lines, past the
 // fleet's 450 target and approaching the 900 split threshold. It stays whole on
 // purpose, and the reason is the fleet's own trap: "green over an unnamed subset".
 // The runner is one command printing one PASS line, and `n` is the assertion count;
 // splitting the suites across modules makes a silently-unloaded file look like a
-// smaller pass. If it is split, do it with the count pinned (4234 at this commit)
+// smaller pass. If it is split, do it with the count pinned (4253 at this commit)
 // and assert the sum, not just green. Seam, when that happens: test/harness.cjs
 // (loadCjs/assert/quiet/helpers), core legs 1-10 and 18, host legs 11-17.
 const fs = require("fs")
@@ -61,12 +61,23 @@ function assert(cond, name) {
 const quiet = async (fn) => {
   const real = { log: console.log, info: console.info, warn: console.warn, error: console.error }
   const lines = []
-  // warn is captured too: the sandbox-UTC diagnostic is a warn, and a log level the
-  // harness let through would print during a green run and train everyone to ignore
-  // the noise.
-  console.log = console.info = console.warn = console.error = (...args) => lines.push(args.map(String).join(" "))
+  const warns = []
+  const errors = []
+  // Every level is captured, and warn/error are kept in their own buckets: "a healthy
+  // install stays quiet" is a claim about LEVELS, and a flat log array cannot express
+  // it - an informational diagnostic and a warning would look identical to the
+  // assertions, which is how a noisy install passes a quiet-install test.
+  const capture = (bucket) => (...args) => {
+    const text = args.map(String).join(" ")
+    lines.push(text)
+    if (bucket) bucket.push(text)
+  }
+  console.log = capture(null)
+  console.info = capture(null)
+  console.warn = capture(warns)
+  console.error = capture(errors)
   try {
-    return { result: await fn(), lines }
+    return { result: await fn(), lines, warns, errors }
   } finally {
     console.log = real.log
     console.info = real.info
@@ -161,11 +172,13 @@ assert(compact(core.partsReader("+14:00"), noon) === "[01-16 2:00 AM]", "offset 
 // match 535e733 exactly and must NOT be perturbed by whatever the host zone is:
 // resolveZone's fixed branch never consults the host bridge.
 for (const hostBridge of [() => -28800, () => 0, () => 45900]) {
-  assert(core.formatWith(core.PRESETS.compact, core.partsReader("-08:00", hostBridge), noon) === "[01-15 4:00 AM]", "fixed -08:00 is immune to the host zone")
-  assert(core.formatWith(core.PRESETS.compact, core.partsReader("+05:30", hostBridge), noon) === "[01-15 5:30 PM]", "fixed +05:30 is immune to the host zone")
-  assert(core.formatWith(core.PRESETS.compact, core.partsReader("-8:00", hostBridge), noon) === "[01-15 4:00 AM]", "single-digit hour form -8:00 accepted")
+  for (const [spec, expected] of [["-08:00", "[01-15 4:00 AM]"], ["+05:30", "[01-15 5:30 PM]"], ["-8:00", "[01-15 4:00 AM]"]]) {
+    const viaDecide = core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: spec, zoneAt: hostBridge })
+    assert(core.formatWith(core.PRESETS.compact, utcRead, viaDecide.ms) === expected, `fixed ${spec} is immune to the host zone (render path)`)
+    assert(core.formatWith(core.PRESETS.compact, core.partsReader(spec), noon) === expected, `fixed ${spec} is immune to the host zone (helper path)`)
+  }
 }
-assert(core.partsReader("+0:00", () => -28800) !== null, "+0:00 is a valid fixed offset")
+assert(core.partsReader("+0:00") !== null, "+0:00 is a valid fixed offset")
 assert(core.partsReader("+0800") === null, "+0800 (no colon) is rejected, not guessed")
 assert(core.partsReader("-8:0") === null, "-8:0 (one-digit minutes) is rejected")
 assert(core.partsReader("PST") === null, "abbreviations are rejected, never looked up")
@@ -190,7 +203,7 @@ for (const ms of [noon, epoch, Date.UTC(1999, 5, 6, 7, 8, 9)]) {
 for (const spec of ["America/Denver", "Etc/GMT+5", "UTC+8", "UTC-8", "-480", "GMT-8", "Not/AZone", "Asia/Kolkata", "", 5, null]) {
   const zone = core.resolveZone(spec, noon, hostOffsetAt)
   assert(zone.kind === "unsupported", `named/invalid zone refused: ${JSON.stringify(spec)}`)
-  assert(core.partsReader(spec, hostOffsetAt) === null, `named/invalid zone has no reader: ${JSON.stringify(spec)}`)
+  assert(core.partsReader(spec) === null, `named/invalid zone has no reader: ${JSON.stringify(spec)}`)
   const decided = core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: spec, zoneAt: hostOffsetAt })
   assert(decided.kind === "unavailable" && decided.ms === 0, `unsupported zone renders the marker, never a time: ${JSON.stringify(spec)}`)
   assert(typeof decided.version === "string" && decided.version.indexOf("zone-") === 0, `marker version names the zone failure: ${JSON.stringify(spec)}`)
@@ -232,12 +245,17 @@ assert(core.renderStamp("H?", utcParts) === "H?", "unknown glyph unchanged")
 assert(core.partsReader("Not/AZone") === null, "invalid zone -> null reader")
 assert(core.partsReader("") === null, "empty spec -> refused, NOT local")
 assert(typeof core.partsReader(undefined) === "function", "undefined spec (option absent) -> zero-shift reader")
-assert(core.partsReader("local") === null, '"local" with no host bridge -> null, never a script-side guess')
-assert(typeof core.partsReader("local", hostOffsetAt) === "function", '"local" with a host bridge -> reader')
+assert(core.partsReader("local") === null, '"local" cannot be obtained from the fixed-zone helper (FIX-7): no 1970-offset trap')
+const localViaHost = core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: "local", zoneAt: hostOffsetAt })
 assert(
-  JSON.stringify(core.partsReader("local", hostOffsetAt)(noon)) === JSON.stringify(core.utcParts(new Date(noon + HOST_OFFSET_SEC * 1000))),
-  "local-via-host parts equal the shifted UTC read",
+  JSON.stringify(core.utcParts(new Date(localViaHost.ms))) === JSON.stringify(core.utcParts(new Date(noon + HOST_OFFSET_SEC * 1000))),
+  "local-via-host renders the shifted UTC read",
 )
+// FIX-8, the gate's ruling, pinned: an empty string is a config mistake and REFUSES;
+// only an absent option means "local", and init supplies that default itself.
+assert(core.resolveZone("", noon, hostOffsetAt).kind === "unsupported", 'timezone "" is refused, not read as local')
+assert(core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: "", zoneAt: hostOffsetAt }).kind === "unavailable", '"" renders the marker, never a guessed zone')
+assert(core.resolveZone(undefined, noon, hostOffsetAt).kind === "zone", "an absent option is the pure-API zero-shift path; init maps it to \"local\"")
 
 // 8. parseTimePayload: every accepted payload shape.
 const apiBody = JSON.stringify({
@@ -670,6 +688,9 @@ async function run() {
   // catches a zone error logged on the success path - which is a false alarm in a
   // user's console, not a diagnostic.
   assert(complaintLines(localReport.lines).length === 0, "a resolved zone produces no complaint lines")
+  // FIX-5: levels, not just lines. "Quiet" has to mean zero error AND zero warn;
+  // an info diagnostic is expected and allowed.
+  assert(localReport.errors.length === 0 && localReport.warns.length === 0, "a healthy resolved zone emits zero error AND zero warn lines")
 
   // 16m. The rejection vocabulary, measured against the parser: each form must
   // refuse loudly and none may produce a stamp.
@@ -700,7 +721,8 @@ async function run() {
     Date.prototype.getTimezoneOffset = realOffset
   }
   assert(claimReport.lines.filter((line) => line.includes("runtime TZ claim: 0")).length === 1, "the diagnostic carries the runtime's own claim")
-  assert(claimReport.lines.filter((line) => line.includes("getTimezoneOffset 0")).length === 1, "a sandbox claiming UTC beside a non-UTC host warns exactly once")
+  assert(claimReport.warns.length === 0 && claimReport.errors.length === 0, "FIX-5: a UTC-claiming sandbox on a healthy install raises NO warn and NO error")
+  assert(claimReport.lines.filter((line) => line.includes("sandbox reports UTC (getTimezoneOffset 0)")).length === 1, "the fact is still logged once, as info")
   assert(claimReport.result[0] === "[12-17 1:40 AM]", "the warn does not change the render - the host offset still decides")
   assert(claimReport.result[1] === "text-weaker", "and the stamp is not demoted to the marker")
 
@@ -789,7 +811,9 @@ async function run() {
   // getter was reachable and its failure path fell back to it. Both must stay gone,
   // so this is swept like the hook audit is - and, same discipline, the instrument
   // is proved on an injected fixture before its zero is believed.
-  const LOCAL_GETTER = /\.get(Hours|Minutes|Seconds|Date|Month|FullYear)\(/
+  // getDay is in the set; getTimezoneOffset is deliberately NOT - the setup
+  // diagnostic legitimately reads it, and leg 16n proves it cannot reach a render.
+  const LOCAL_GETTER = /\.get(Hours|Minutes|Seconds|Date|Day|Month|FullYear)\(/
   const INTL_USE = /\bIntl\s*[.{]/
   function sweepZoneSafety(files) {
     const hits = []
@@ -807,6 +831,10 @@ async function run() {
   assert(seededSafety.length === 1, "ZONE-SAFE control: the sweep FIRES on an injected script-side local getter")
   const seededIntl = sweepZoneSafety(zoneFiles.map((file) => (file.name === "init.js" ? { name: file.name, text: file.text + "\nconst alsoBad = Intl.DateTimeFormat('en')\n" } : file)))
   assert(seededIntl.length === 1, "ZONE-SAFE control: the sweep FIRES on an injected Intl use")
+  // Proves the widened pattern really widened - getDay is the member that was
+  // missing before, so a control that only used getHours would pass either way.
+  const seededDay = sweepZoneSafety(zoneFiles.map((file) => (file.name === "stamp-core.js" ? { name: file.name, text: file.text + "\nconst dayless = new Date(0).getDay()\n" } : file)))
+  assert(seededDay.length === 1, "ZONE-SAFE control: the sweep FIRES on an injected getDay (the widened member)")
   const cleanSafety = sweepZoneSafety(zoneFiles)
   for (const hit of cleanSafety) console.log(`ZONE-SAFE HIT ${hit}`)
   assert(cleanSafety.length === 0, "no script-side local getter and no Intl use survive in the shipped half")

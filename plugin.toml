@@ -5,7 +5,7 @@
 # First-party shape imitated: packages/desktop/plugins/usage/plugin.toml @ v2.6.3.
 id = "timeline-timestamps"
 name = "Timeline timestamps"
-version = "0.2.0"
+version = "0.2.1"
 contract = "1.21"
 description = "Wall-clock stamps under each assistant turn. Display-only: the model never sees them."
 entry = "init.js"

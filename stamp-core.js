@@ -116,11 +116,14 @@ function zoneErrorText(zone) {
   )
 }
 
-// ms already shifted into the zone -> parts. Kept for tests and for a caller that
-// has already resolved a fixed zone; returns null when the spec cannot be resolved
-// (unsupported, or "local" with no host bridge).
-function partsReader(spec, zoneAt) {
-  const zone = resolveZone(spec, 0, zoneAt)
+// A FIXED-zone reader (offset spec or "UTC") for tests and for a caller that has
+// already settled on a constant zone. It deliberately takes NO zone bridge: it can
+// only resolve at instant 0, so it could never answer DST correctly, and a "local"
+// spec passed here comes back null rather than a reader that would shift every
+// stamp by the 1970 offset. Per-instant zones go through decideStamp, which queries
+// the host at the stamped instant - that is the only local path.
+function partsReader(spec) {
+  const zone = resolveZone(spec, 0)
   if (zone.kind !== "zone") return null
   const shift = zone.offsetSec * 1000
   return (ms) => utcParts(new Date(ms + shift))

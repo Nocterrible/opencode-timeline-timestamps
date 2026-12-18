@@ -116,11 +116,17 @@ module.exports = plugin.defineWindow((ctx) => {
       return null
     }
   }
-  const warnIfSandboxClaimsUtc = (claim, derived) => {
+  // The sandbox answering 0 here is its DOCUMENTED normal state (no Intl, a
+  // TZ-neutral Date - psychoscript.d.ts:326 and :2420), so this is info, not a warn:
+  // a healthy non-UTC install would otherwise raise a warning on every launch, and a
+  // delta whose own rule is "a resolved zone emits no error or warn" must not break
+  // that rule. The fact stays on the log because it is exactly how a future user
+  // diagnoses this class - worded as a fact, not an alarm.
+  const noteSandboxClaimsUtc = (claim, derived) => {
     if (claim === 0 && derived !== 0) {
-      console.warn(
-        "[timeline-timestamps] the plugin runtime reports UTC (getTimezoneOffset 0) while the host is " +
-          core.offsetToText(derived) + "; rendering from the host's System.UtcOffset value instead",
+      console.info(
+        "[timeline-timestamps] sandbox reports UTC (getTimezoneOffset 0); using the host's System.UtcOffset value (" +
+          core.offsetToText(derived) + ") for stamps",
       )
     }
   }
@@ -140,12 +146,12 @@ module.exports = plugin.defineWindow((ctx) => {
         )
       } else if (check.parsed) {
         console.info("[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + check.derived.text + " | host I18n: " + check.host)
-        warnIfSandboxClaimsUtc(claim, derived)
+        noteSandboxClaimsUtc(claim, derived)
       } else {
         // The host string was unreadable, so the check has no verdict - it must not
         // veto stamps it cannot judge. The offset itself still came from the host.
         console.info("[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + check.derived.text + " | host I18n: unreadable, agreement check skipped")
-        warnIfSandboxClaimsUtc(claim, derived)
+        noteSandboxClaimsUtc(claim, derived)
       }
     }
   } catch (error) {
@@ -157,7 +163,7 @@ module.exports = plugin.defineWindow((ctx) => {
       "[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + core.offsetToText(degraded) +
         " | host I18n: unavailable, agreement check skipped (" + String((error && error.message) || error) + ")",
     )
-    if (typeof degraded === "number") warnIfSandboxClaimsUtc(claim, degraded)
+    if (typeof degraded === "number") noteSandboxClaimsUtc(claim, degraded)
   }
 
   // A service this half cannot live without is logged once, at setup, never per
