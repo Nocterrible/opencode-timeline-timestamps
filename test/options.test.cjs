@@ -12,7 +12,7 @@
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
 // 16i-16m/18 are the 0.2.1 timezone fix; 19 is the 0.2.2 alignment sweep; 20 is the
 // 0.2.2 attribution label; 21 is the 0.2.3 turn-end rule.
-// SIZE - 1456 lines: more than double the fleet's 450 target and past the ~900
+// SIZE - 1487 lines: more than double the fleet's 450 target and past the ~900
 // split threshold, so this is the required justification, not a silent number. It
 // grew by section 21 (0.2.3's graded rule legs, +367 lines) and the same reasoning
 // that keeps sections 1-20 in one file keeps 21 here - see the sentence below. It
@@ -23,7 +23,7 @@
 // at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10,
 // static sweep 18, host legs 11-17 and 19-20; split against a pinned count and assert
 // the pinned number, not merely that the run is green.
-// Pinned count: 4356. If you add or remove an assertion, change this number in the
+// Pinned count: 4363. If you add or remove an assertion, change this number in the
 // same commit - the header and the printed PASS must agree.
 const fs = require("fs")
 const path = require("path")
@@ -1441,6 +1441,36 @@ async function run() {
   })
   assert(sessLazyRun.result === "assistant turn end: 12-17 9:40 AM", "sessless: with props.sessionId present, a missing Sessions changes NOTHING - the footer stamps")
   assert(sessLazyRun.lines.filter((line) => line.includes("Sessions")).length === 0, "sessless: lazy proved - no Sessions acquisition was even attempted when the prop was supplied")
+
+  // 22. CITATION DRIFT GUARD (gate F2/F3, written LAST, against the frozen
+  // docs state of commit 7a5751f). This wave produced four stale citations of
+  // its own - docs moved under the comments that cited them - so the citing
+  // lines are now re-read from disk every run and must still contain the
+  // marker that was there when each citation was anchored. SCOPE, stated
+  // honestly: this guards the five citations THIS WAVE introduced (the
+  // render-safety law, the 256-entry cache-wipe fact, the console-only-channel
+  // fact, and the fixture-provenance records), NOT every citation in the repo;
+  // green here means this wave's own citations have not drifted, nothing more.
+  const citedDoc = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split(/\r?\n/)
+  const readmeLines = citedDoc("README.md")
+  const changelogLines = citedDoc("CHANGELOG.md")
+  const citedAt = (lines, oneBased, marker, citation) => {
+    const line = lines[oneBased - 1] || ""
+    assert(line.includes(marker), `citation guard: ${citation} must still read "${marker}" at :${oneBased} - the cited line has drifted`)
+  }
+  citedAt(readmeLines, 129, "render` must never throw", "README:129 (init.js/turn-end.js render-safety law citation)")
+  citedAt(readmeLines, 129, "wiped above 256 entries", "README:129 (cache-wipe fact behind init.js MAX_CACHE_ENTRIES)")
+  citedAt(readmeLines, 137, "console.*` diagnostics are invisible", "README:137 (console-only channel cited from init.js)")
+  citedAt(changelogLines, 141, "01:53:57.846Z", "CHANGELOG:141-143 (README:109 fixture provenance, full 0.2.2 record)")
+  citedAt(changelogLines, 142, "02:26:49.495Z", "CHANGELOG:142 (the fixture end instant in the full record)")
+  citedAt(changelogLines, 11, "1797560809495", "CHANGELOG:10-12 (README:109 fixture provenance, 0.2.3 restatement)")
+  // The guard must be seen to say no, or its yes is worth nothing: the same
+  // probe pointed one line off its anchor MUST fail.
+  const probeAt = (lines, oneBased, marker) => (lines[oneBased - 1] || "").includes(marker)
+  assert(
+    probeAt(readmeLines, 130, "render` must never throw") === false && probeAt(readmeLines, 129, "render` must never throw") === true,
+    "citation guard positive control: the probe FIRES a failure when aimed one line off, and holds at the anchored line",
+  )
 }
 
 run()
