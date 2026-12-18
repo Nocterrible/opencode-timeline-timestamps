@@ -1,5 +1,117 @@
 # Changelog
 
+## 0.2.3 - 2026-12-18
+
+### Changed — the label now means what it says: the footer prints the turn's computed end
+0.2.2 shipped `assistant turn start: ` and defended the hedge in writing: *"A
+literally true `end` would need a per-session message fetch; this plugin
+deliberately does not do that for one word."* **The owner reversed that decision
+on 2026-12-18** — on his own fixture the hedge sat **1971.6 s** (≈33 minutes)
+from the truth (`msg_286db2246001JHl2Am1XyFfsQ8`: first assistant created
+`2026-12-18T01:53:57.883Z`, last assistant completed `1797560809495` =
+`2026-12-18T02:26:49.495Z`; a live read recorded in the 0.2.2 section below).
+The footer now reads **`assistant turn end: `** and prints a number it actually
+read.
+
+**The rule (new pure module `turn-end.js`, imports nothing at all, like
+`stamp-core.js`):** from the anchor row (the footer's `messageId` — the turn's
+first assistant message) walk forward in `time.created` and stop **before** the
+next `user` row; the end is the maximum finite `time.completed` over the
+assistant rows in that span. `idle` rows do **not** stop the walk (the openapi
+allows many idle markers inside one turn — one live session shows 14), neither
+do `synthetic` rows, and a row is bounded by `row.type` only — `content[].type`
+and `content[].time.completed` are part-level fields and never decide anything
+(both traps pinned by legs, found by a 30-file census of live page bodies:
+8–200 rows per page, `cursor.next` non-null on **every** page). No usable
+completed, no anchor, or a capped walk returns a tagged `unknown`, and **an
+unknown renders nothing** — never the marker.
+
+**The cost, corrected from what this mission first dictated:** "one page read
+per settled turn, host-cached" is the *best case*. Honest statement: **one read
+for a turn whose anchor is on the first page, more for deep turns, bounded by
+1000 merged rows** (40 pages is a runaway guard, not a budget — real pages run
+as small as 8 rows); a settled turn's rows do not change, so the host's
+version-0 cache holds each page for the life of the half. Because
+`cursor.next` never came back null on the observed wire, paging stops on
+**progress**: a page delivering no new row ids, or a repeated cursor token,
+ends the walk (`no-progress`) rather than re-reading once per redraw forever.
+Caps: `limit=200` (measured HTTP 400 at 1000), `MAX_ROWS` 1000 → `capped`,
+`MAX_PAGES` 40, `MAX_WALK_ROWS` 1000. Deep turns past the caps render nothing.
+
+**Zero capabilities, zero manifest change:** the `Capability` enum
+(`opencode.d.ts:316`) is 12 members and none gates a read; api.md at `dbcbf8dc`
+scopes `server-write` to "`Server.RequestAsync` non-GET/HEAD,
+`Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`" — the GET of
+`/api/session/{sid}/message` needs nothing. The honest limit: the suite asserts
+our *reading* of the contract; runtime enforcement on Desktop 1.1.1 is proved
+only by the first boot's log line.
+
+### Added — how the end is read, and what stays invisible
+`init.js` acquires `Server` (and `Sessions`, for the session-id fallback —
+`props.sessionId` is optional and never census-proven to be populated, so the
+fallback is `Sessions.Routed().id`, with `interface Session.id` confirmed at
+`opencode.d.ts:6046/:6048`) **lazily, beside `Http`**, each logging one console
+error on first failure only. Verdicts cache per `(sessionId, anchorId)` in a
+plain object plus insertion-order key array (no `Map` — Psychoscript builtins
+unproven), capped at **512** entries oldest-first because the host itself wipes
+its footer surface above 256; completed entries store the verdict only, never
+rows. `Server.IsLive()` is a **diagnostic only** — a read is never gated on it.
+Every host call in the render path is individually guarded; the suite proves a
+throwing `Resource` degrades to blank, not to a footer killed until reload.
+The memo version carries the end branch, the `Resource` generation ("put it in
+a memo's version") and the existing decided-version, so a landing page rebuilds
+a blank footer on its own; `Timeline.Changed → Refresh` is carried unchanged as
+the belt-and-braces repaint, with `Timeline.Turns()` now provably never called
+(legs 16e/21.9).
+
+### Changed — the marker's scope, stated as an exception, not a drift
+Every failure path drew a visible marker in 0.2.2. Since 0.2.3 there is **one
+stated exception**: a settled turn whose end cannot be read draws **nothing**.
+Under a label that says "end", printing `[time unavailable]` would be this
+plugin attributing a time it never read; the marker stays reserved for the
+clock/zone failures where a real instant exists but cannot be placed on a clock
+face (legs 16i-16n, 19, 20 keep them, with a comment saying they were
+considered, not forgotten). The console line is the only signal for the
+exception (measured 0 hits in every structured log, README), so each cause
+speaks exactly once per window half, and the `Resource.error` string verbatim.
+
+### Named risks (both stated, neither hidden)
+1. **`props.sessionId` optionality.** If the host populates neither the slot
+   prop nor a routed session, settled footers render blank with one console
+   line; no fixture on this box proves which way Desktop populates it.
+2. **Renders-nothing replaced the marker** for unreadable ends. A user in a
+   zone/clock failure still sees the loud marker; a user whose end-read failed
+   sees a blank line and must open DevTools. That is the deliberate trade the
+   "end" label forces.
+
+### Test accounting — converted, not deleted (4283 → 4331)
+No assertion was deleted. Marker legs **converted** to renders-nothing legs,
+each named: settled-with-no-data (`:524/:525/:526` — now null + reason-named
+memo version, distinguishable from the streaming null); end-read error
+(`:544/:545` — now `status:"error"` → nothing + the host's own string once,
+plus a new throwing-Resource leg); no-sessionId (`:563/:564/:566/:567` — now
+path-from-props / path-from-`Routed()` coverage **preserved**, plus a new
+both-absent leg); silent system install (`:600` — now stamps, and the
+clock-pending marker moved to its own leg with the end in hand); F1 late marker
+(`:634/:635/:641/:642` — now loading → landed page); ALIGN and label marker
+trios (`:910`, the no-turn marker hosts — replaced by the clock-pending marker
+host, since "no turn data" is no longer a marker state). Label strings
+re-anchored `start → end` at `:511, :563, :566, :641, :694, :741, :909, :945-
+:950` (+ partners). New section **21** carries the graded rule legs — the
+owner's-fixture positive control (an implementation printing the anchor's own
+completed *fails* it), idle/synthetic non-termination, user-row bounding,
+newest-turn `bounded:false`, the three `unknown` reasons with no number,
+orientation independence, page-walk idempotence and caps, path builders
+(`limit`+`order` on page 1, `cursor` without `order` after), the nested
+`content[].type`/`content[].time` traps, small-page (8–12 row) chunking, and
+both `no-progress` shapes. Static legs widened to the **five** shipped files,
+with a per-file ZONE-SAFE control firing inside `turn-end.js` itself. The
+forbidden-token list keeps all three tokens — `reply`, the dead
+`assistant turn start:`, and `assistant turn end:` (no label on a marker).
+
+Versions move to `0.2.3` in both `package.json` and `plugin.toml`; the host
+displays the **manifest** version, and the two sites stay equal.
+
 ## 0.2.2 - 2026-12-17
 
 ### Fixed — the stamp was attributed to the wrong message
