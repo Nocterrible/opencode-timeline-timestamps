@@ -119,7 +119,7 @@ spot-checks). Fixed:
   citations point at declarations.
 - **DOC-8** added the version mapping: Desktop 2.4.x → plugin 0.1.x (DOM
   mechanism, stamps on user *and* assistant rows, preserved at the
-  pre-port commit `c35ada8`, carrying tag `v0.1.0` once this release ships it); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
+  pre-port commit `c35ada8`, tagged `v0.1.0`); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
   assistant turns only). Framed as a host-surface fact, not a regression, and with
   no upgrade path promised.
 
