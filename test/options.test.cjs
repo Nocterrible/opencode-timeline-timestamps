@@ -245,19 +245,34 @@ async function run() {
   assert(ntpReport.result.offset() === 0, "ntp: behaves as system")
   assert(ntpReport.lines.length === 1 && ntpReport.lines[0].includes("ntp"), "ntp: one console.error warning")
 
-  // 14. The capability refusal is LOUD ONCE and names the exact fix: a user who
-  // sets source "network" on a manifest without it must be told what to edit,
-  // and must not be spammed every sync.
-  const denyReport = await quiet(async () => {
-    const denied = clockModule.createClock({ source: "network" }, () => Promise.reject(new Error("capability denied")), () => fakeNow, { set: () => 1, clear: () => {} })
-    await denied.sync()
-    await denied.sync()
-    return denied.offset()
+  // 14. F5/F6: the refusal names the exact fix (asserted against clock.js's own
+  // FIX_HINT, not a copy-pasted literal), and afterwards errors are logged on
+  // state TRANSITIONS only - first failure, failure -> recovered, recovered ->
+  // failure - never once per retry. Four syncs: fail, fail, ok, fail.
+  const seq14 = await quiet(async () => {
+    let step = 0
+    const c = clockModule.createClock({ source: "network" }, () => {
+      step += 1
+      if (step === 3) return Promise.resolve({ ok: true, status: 200, text: body })
+      return Promise.reject(new Error("capability denied"))
+    }, () => fakeNow, { set: () => 1, clear: () => {} })
+    await c.sync() // ok -> fail : logs, with the capability fix
+    await c.sync() // fail -> fail : silent, nothing new to say
+    const pending = c.offset()
+    await c.sync() // fail -> ok : the synced line, marked recovered
+    const recovered = c.offset()
+    await c.sync() // ok -> fail : logs again, because the state changed
+    return { pending, recovered }
   })
-  const hintLines = denyReport.lines.filter((line) => line.includes('capabilities = ["network"]'))
-  assert(denyReport.result === undefined, "denied network: stays pending -> footers render the marker")
-  assert(hintLines.length === 1, "denied network: the fix hint is logged exactly once")
+  const failLines = seq14.lines.filter((line) => line.includes("network clock failed"))
+  const hintLines = seq14.lines.filter((line) => line.includes(clockModule.FIX_HINT))
+  assert(seq14.result.pending === undefined, "denied network: stays pending -> footers render the marker")
+  assert(seq14.result.recovered === 6 * 3600000, "denied network: recovery applies the offset")
+  assert(hintLines.length === 1, "F6: the fix hint (clock.js FIX_HINT) is logged exactly once")
   assert(hintLines[0].includes("plugin.toml"), "denied network: hint names plugin.toml")
+  assert(failLines.length === 2, "F5: 3 failures produce 2 error lines - only the transitions speak")
+  assert(seq14.lines.filter((line) => line.includes("failed again")).length === 1, "F5: the renewed failure names itself as a renewal")
+  assert(seq14.lines.filter((line) => line.includes("recovered")).length === 1, "F5: failure -> recovery is announced once")
 
   // 15. stop() while a sync is in flight must not resurrect the chain (gate #3).
   const seen15 = []
@@ -401,48 +416,144 @@ async function run() {
   assert(refreshes === 1, "init: a clock sync asks the memoized contribution to Refresh")
   assert(stampOf(netHost.slots[0].render(memoize(), PROPS)).props.color === "text-weaker", "init: synced clock stamps again (offset in hand)")
 
-  const idleHost = makeHost({ Timeline: { Turns: () => [] } })
-  await quiet(() => initModule.__setup(Object.assign(idleHost, { options: {} })))
-  assert(true, "init: system default loads without touching Http")
+  // 16g (F4/F2): a default `system` install must not touch Http at all. The leg
+  // this replaces was `assert(true, "…without touching Http")` - it could not
+  // fail, and its label was false, because init.js really did call
+  // GetService("Http") and quiet() swallowed the error it logged. Both halves are
+  // now real: nothing asked for, nothing requested, nothing logged.
+  const noHttpHost = makeHost({ Timeline: { Turns: () => [] } }) // no Http: GetService would throw
+  const noHttpReport = await quiet(async () => {
+    initModule.__setup(Object.assign(noHttpHost, { options: {} }))
+    return stampOf(noHttpHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(noHttpReport.lines.length === 0, "F4: source system logs nothing, even with no Http service to find")
+  assert(noHttpReport.result === "[time unavailable]", "F4: a silent system install still renders the marker, not a guess")
 
-  // 17. MODEL-BLIND static audit. This plugin must never register a hook that
-  // could carry text to the model. List = the hook identifiers quoted in
-  // @opencode/plugin@2.6.3 server types (dist/effect/session.d.ts:224-233
-  // "experimental.model.resolve"/"model.request"/"http.request"/"http.response"/
-  // "experimental.ws.*"/"experimental.step"/"experimental.idle"; tool.d.ts:21,31
-  // "execute.before"/"execute.after"; shell.d.ts:10 "create.before";
-  // permission.d.ts PermissionHooks "evaluate" and aisdk.d.ts AISDKHooks "sdk"/
-  // "language" are single words that would false-positive as prose, so they are
-  // covered by their domain prefixes below, not listed bare), plus the legacy
-  // 1.x hook names the port must not resurrect. Matched with word boundaries, and
-  // the TRAILING boundary is load-bearing: it is what stops the `experimental.`
-  // clause from firing on the deleted bundle's filename (`gui-experimental.cjs`)
-  // mentioned in comments. A naive grep hits that filename twice; this audit
-  // correctly reports 0, because `experimental.c` is not a hook identifier.
-  const HOOK_IDS = [
+  let idleFetches = 0
+  const idleHost = makeHost({
+    Timeline: { Turns: () => [] },
+    Http: { FetchAsync: () => { idleFetches += 1; return Promise.resolve({ ok: true, status: 200, text: body }) } },
+  })
+  const idleReport = await quiet(async () => {
+    initModule.__setup(Object.assign(idleHost, { options: { syncMinutes: 1 } }))
+    await new Promise((resolve) => setImmediate(resolve))
+    return idleFetches
+  })
+  assert(idleReport.result === 0, "F4: source system never calls Http.FetchAsync")
+  assert(idleReport.lines.length === 0, "F2: source system is silent even when Http is present")
+
+  // 16h (F1): Timeline.Changed drives Refresh, so a timestamp that arrives AFTER
+  // the turn settled replaces the marker; Disposing releases the connection.
+  let turnsLate = []
+  let fireChanged = null
+  let dropped = 0
+  let refreshesLate = 0
+  const lateHost = makeHost({
+    Timeline: {
+      Turns: () => turnsLate,
+      Changed: { Connect: (cb) => { fireChanged = cb; return { Connected: true, Disconnect: () => { dropped += 1 } } } },
+    },
+  })
+  lateHost.AddSlot = (spec) => {
+    lateHost.slots.push(spec)
+    return { Withdraw: () => {}, Refresh: () => { refreshesLate += 1 } }
+  }
+  await quiet(() => initModule.__setup(Object.assign(lateHost, { options: { timezone: "+00:00" } })))
+  assert(typeof fireChanged === "function", "F1: init subscribes to Timeline.Changed")
+  const viewLate = memoize()
+  assert(stampOf(lateHost.slots[0].render(viewLate, PROPS)).content === "[time unavailable]", "F1: settled with no timestamp yet -> the marker")
+  assert(viewLate.calls[0].version === "unavailable|late", "F1: the marker memo waits on version 'late'")
+  turnsLate = [{ id: "t1", messageId: "msg_a1", role: "assistant", text: "hi", timestamp: TURN_MS, steps: 1, completed: true }]
+  await quiet(() => fireChanged())
+  assert(refreshesLate === 1, "F1: a timeline change calls Contribution.Refresh()")
+  const viewCaught = memoize()
+  const caught = stampOf(lateHost.slots[0].render(viewCaught, PROPS))
+  assert(caught.content === "[12-17 9:40 AM]" && caught.props.color === "text-weaker", "F1: the late timestamp replaces the marker after the change")
+  assert(viewCaught.calls[0].key === "stamp" && viewCaught.calls[0].version.startsWith("stamp|"), "F1: same memo key, version moved off 'late', so the memo rebuilds")
+  assert(lateHost.teardown.length === 1, "F1: one teardown registered")
+  await quiet(() => lateHost.teardown[0]())
+  assert(dropped === 1, "F1: Disposing disconnects the Timeline.Changed connection")
+
+  // 17. MODEL-BLIND static audit, and its own positive control (F3, gate).
+  // The real hook keys come in two shapes, so the audit has two classes.
+  //  (a) DOTTED names, quoted in @opencode/plugin@2.6.3's server types:
+  //      dist/effect/session.d.ts:224-233 "experimental.model.resolve",
+  //      "model.request", "http.request", "http.response", "experimental.ws.*",
+  //      "experimental.step", "experimental.idle"; tool.d.ts:21,31
+  //      "execute.before"/"execute.after"; shell.d.ts:10 "create.before". Plus the
+  //      legacy 1.x names this port must not resurrect (chat.message/params/
+  //      headers, permission.ask/update) and the "experimental." prefix, which
+  //      covers every experimental.* hook in one clause.
+  //  (b) BARE keys, which the types also use: permission.d.ts:20 `evaluate`,
+  //      aisdk.d.ts:5,11 `sdk` and `language`. A bare word would fire on ordinary
+  //      prose, so it counts ONLY on a line that also carries a hooks-registration
+  //      context (hooks / ctx.hooks / .hook( / Plugin.define( / registerHook).
+  //      F3 correction: an earlier list claimed permission.evaluate, aisdk.sdk and
+  //      aisdk.language - identifiers that exist nowhere - so those three domains
+  //      were asserted and not covered. They are covered properly now.
+  // The TRAILING word boundary on class (a) is load-bearing: it is what stops
+  // "experimental." from matching the deleted bundle's filename
+  // (`gui-experimental.cjs`) named in comments. A naive grep hits that twice; this
+  // audit reports 0, because `experimental.c` is not a hook identifier.
+  const DOTTED_HOOK_IDS = [
     "chat.message", "chat.params", "chat.headers",
-    "permission.ask", "permission.update", "permission.evaluate",
+    "permission.ask", "permission.update",
     "tool.execute", "execute.before", "execute.after",
     "shell.create.before", "create.before",
     "model.request", "http.request", "http.response",
-    "aisdk.sdk", "aisdk.language",
     "experimental.",
   ]
-  let findings = 0
-  for (const file of ["init.js", "stamp-core.js", "clock.js", "index.ts"]) {
-    const text = fs.readFileSync(path.join(ROOT, file), "utf8")
-    for (const id of HOOK_IDS) {
-      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-      const re = new RegExp("(^|[^A-Za-z0-9_])" + escaped + "([^A-Za-z0-9_]|$)", "g")
-      const hits = text.match(re)
-      if (hits) {
-        findings += hits.length
-        console.log(`HOOK HIT ${file}: ${id} x${hits.length}`)
+  const BARE_HOOK_KEYS = ["evaluate", "sdk", "language"]
+  const HOOK_CONTEXT = /(?:hooks|ctx\.hooks|\.hook\(|Plugin\.define\(|registerHook)/
+
+  const boundaryOf = (id) => new RegExp("(^|[^A-Za-z0-9_])" + id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^A-Za-z0-9_]|$)", "g")
+
+  function audit(files) {
+    const out = { findings: 0, dotted: 0, bare: 0, hits: [] }
+    for (const file of files) {
+      for (const id of DOTTED_HOOK_IDS) {
+        const hits = file.text.match(boundaryOf(id))
+        if (hits) {
+          out.findings += hits.length
+          out.dotted += hits.length
+          out.hits.push(`${file.name}:${id} x${hits.length}`)
+        }
       }
+      file.text.split("\n").forEach((line, index) => {
+        if (!HOOK_CONTEXT.test(line)) return
+        for (const key of BARE_HOOK_KEYS) {
+          if (new RegExp("\\b" + key + "\\b").test(line)) {
+            out.findings += 1
+            out.bare += 1
+            out.hits.push(`${file.name}:${index + 1} bare "${key}" in hooks context`)
+          }
+        }
+      })
     }
+    return out
   }
-  assert(findings === 0, "model-blind audit: zero host mutation hook identifiers")
-  console.log(`MODEL-BLIND: ${findings} hook identifiers`)
+
+  // An audit that has never been seen to fire is a control that has never been
+  // seen to pass, so it is proved every run on a fixture the shipped files do not
+  // contain - and the reads are proved non-trivial so a 0 cannot be an empty read.
+  const shipped = ["init.js", "stamp-core.js", "clock.js", "index.ts"].map((name) => ({
+    name,
+    text: fs.readFileSync(path.join(ROOT, name), "utf8"),
+  }))
+  for (const file of shipped) {
+    assert(file.text.length > 300 && file.text.includes("\n"), `audit can read ${file.name} (non-trivial content, so its 0 is not an empty read)`)
+  }
+  const seeded = audit(shipped.map((file) => (file.name === "init.js"
+    ? { name: file.name, text: file.text + '\nconst h = ctx.hooks; h("evaluate", fn); session.hook("chat.message", fn)\n' }
+    : file)))
+  assert(seeded.dotted > 0, "audit positive control: the dotted class FIRES on an injected hook identifier")
+  assert(seeded.bare > 0, "audit positive control: the bare-key class FIRES on evaluate in a hooks context")
+  console.log(`AUDIT POSITIVE CONTROL: fires on injected fixture (${seeded.findings} hits: ${seeded.dotted} dotted, ${seeded.bare} bare-key) -> ${seeded.hits.join(" | ")}`)
+
+  const clean = audit(shipped)
+  for (const hit of clean.hits) console.log(`HOOK HIT ${hit}`)
+  assert(clean.findings === 0, "model-blind audit: zero host mutation hook identifiers in the four shipped files")
+  console.log(`MODEL-BLIND: ${clean.findings} hook identifiers`)
 }
 
 run()

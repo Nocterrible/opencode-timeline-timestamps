@@ -19,8 +19,9 @@
 // Capabilities are default-deny ("Third-party and package plugins are
 // default-deny and must declare every privileged capability they use" -
 // opencode.d.ts:315). This plugin ships no capabilities, so `source: "network"`
-// is expected to be refused on a stock install: that refusal is logged ONCE with
-// the exact fix and stamps fall to the loud marker. Never silent.
+// is expected to be refused on a stock install: that refusal is logged on the
+// failure transition with the exact fix, and stamps fall to the loud marker.
+// Never silent, and never a line per retry.
 
 const core = require("./stamp-core")
 
@@ -38,6 +39,7 @@ function createClock(options, requestAsync, now, timers, onSynced) {
   let offset = source === "network" ? undefined : 0
   let timer = 0
   let stopped = false
+  let failed = false
   let hinted = false
 
   const schedule = (delay) => {
@@ -57,19 +59,33 @@ function createClock(options, requestAsync, now, timers, onSynced) {
       if (remote === undefined) throw new Error("unrecognized time payload")
       if (stopped) return
       offset = remote - now()
-      console.info("[timeline-timestamps] clock synced:", url, "offset:", offset, "ms")
+      // F5: a success is a transition out of failure, so the line that was
+      // already here announces recovery as well - no separate log call.
+      console.info("[timeline-timestamps] clock synced:", url, "offset:", offset, "ms", failed ? "(recovered)" : "")
+      failed = false
       if (onSynced) onSynced()
       schedule(syncEvery)
     } catch (error) {
       if (stopped) return
-      if (hinted) {
-        console.error("[timeline-timestamps] network clock failed:", url, error)
-      } else {
-        hinted = true
-        console.error(
-          "[timeline-timestamps] network clock failed:", url, error,
-          "- stamps show", core.MISSING, "until it works; if the plugin was refused the network capability,", FIX_HINT + ".",
-        )
+      // F5: log on the failure TRANSITION only. ok -> fail says it (once, with
+      // the capability fix); fail -> fail has nothing new to say, so a clock that
+      // never recovers stays quiet while it retries on schedule. fail -> ok is the
+      // "clock synced ... (recovered)" line above.
+      if (!failed) {
+        failed = true
+        if (hinted) {
+          // A later failure transition - the clock worked, then stopped working.
+          // The state change is the news; the capability fix was already given,
+          // and re-lecturing about plugin.toml at a user whose clock ran fine for
+          // a week is noise, not information.
+          console.error("[timeline-timestamps] network clock failed again:", url, error)
+        } else {
+          hinted = true
+          console.error(
+            "[timeline-timestamps] network clock failed:", url, error,
+            "- stamps show", core.MISSING, "until it works; if the plugin was refused the network capability,", FIX_HINT + ".",
+          )
+        }
       }
       schedule(offset === undefined ? 60000 : syncEvery)
     }

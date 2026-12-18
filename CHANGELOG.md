@@ -60,6 +60,37 @@ the bundle was deleted rather than adapted.
 - The clock exposes `offset()` instead of `stampMs()`; the stamp arithmetic moved
   into `decideStamp` so it can be tested as data.
 
+### Gate fixes (foreign-eyes review of this port, same day)
+- **F1, behavioural — a late timestamp now replaces the marker.** A footer that
+  settled before the timeline carried its timestamp kept `[time unavailable]`
+  forever: the host memoizes settled footers and nothing re-invoked `render`, so
+  the timestamp was never read again. `init.js` now connects `Timeline.Changed`
+  to `Contribution.Refresh()` and `Disconnect()`s that connection on
+  `ctx.Disposing` (no reliance on the host dropping it). No timer, no polling; one
+  timeline change re-renders this slot's footers and unchanged memos no-op.
+- **F4 — a default install never touches `Http`.** The service was acquired, and
+  its absence logged as an error, even for `source: "system"`. Acquisition is now
+  lazy and confined to the network path.
+- **F2 — one assertion removed, and it was the one that could not fail**:
+  `assert(true, "init: system default loads without touching Http")`. Its label was
+  also false — the old code did touch `Http`, and `quiet()` swallowed the error it
+  logged. It is replaced by four assertions that can fail (zero `FetchAsync` calls;
+  zero log lines with `Http` present; zero log lines with no `Http` service to
+  find; the marker still renders). Nothing else was deleted, and no previously
+  meaningful assertion was traded for a cleaner-looking run.
+- **F5 — network errors log on state transitions** (first failure, `(recovered)`,
+  renewed failure) instead of once per retry, which is what the docs already said.
+- **F3 — model-blind audit scope corrected.** Three deny-list entries
+  (`permission.evaluate`, `aisdk.sdk`, `aisdk.language`) exist nowhere in the
+  shipped types: the real keys are bare `evaluate` / `sdk` / `language`
+  (`dist/effect/permission.d.ts:20`, `dist/effect/aisdk.d.ts:5,11`), so those three
+  domains were claimed and not covered. They are now matched as bare keys inside a
+  hooks-registration context, README states the grep's real scope, and the audit
+  carries a positive control that fires on an injected fixture every run.
+- **F6** — the test asserts against `clock.js`'s exported `FIX_HINT` instead of
+  duplicating the fix string. **F7** — `index.ts` comment now describes the footer
+  slot; the file is otherwise deliberately unchanged.
+
 ### Test-assertion accounting (so "green" names its scope)
 Carried **verbatim** from 0.1.0: the 2000-epoch legacy-parity sweep against
 `formatStampLegacy`, the midnight/noon edge cases, all zone math (UTC, fixed

@@ -54,20 +54,32 @@ module.exports = plugin.defineWindow((ctx) => {
   } catch (error) {
     console.error("[timeline-timestamps] Timeline service unavailable:", error)
   }
+  // F4 (gate): Http is acquired lazily, inside the request the network clock is
+  // the only caller of. A default `source: "system"` install therefore never
+  // touches this path and can never read an error about a service it never asked
+  // for. A failed acquisition is logged once, not per retry.
   let Http = null
-  try {
-    Http = ctx.GetService("Http")
-  } catch (error) {
-    console.error("[timeline-timestamps] Http service unavailable:", error)
-  }
-
-  // HttpRequest.timeout is seconds (opencode.d.ts:6318-6319); the response carries
-  // `text` as a string. FetchAsync refuses when the `network` capability is not
-  // declared, and clock.js logs that refusal once with the exact manifest fix.
-  const request = (url) =>
-    Http && Http.FetchAsync
+  let httpFailed = false
+  const request = (url) => {
+    if (!Http) {
+      try {
+        Http = ctx.GetService("Http")
+      } catch (error) {
+        if (!httpFailed) {
+          httpFailed = true
+          console.error("[timeline-timestamps] Http service unavailable:", error)
+        }
+        return Promise.reject(new Error("Http service unavailable"))
+      }
+    }
+    // HttpRequest.timeout is seconds (opencode.d.ts:6318-6319); the response
+    // carries `text` as a string. FetchAsync refuses when the `network`
+    // capability is not declared, and clock.js logs that refusal on the failure
+    // transition with the exact manifest fix.
+    return Http && Http.FetchAsync
       ? Http.FetchAsync({ url, timeout: 5 })
       : Promise.reject(new Error("Http service unavailable"))
+  }
 
   let footer = null
   const clock = network.createClock(options, request, () => Date.now(), undefined, () => {
@@ -140,6 +152,34 @@ module.exports = plugin.defineWindow((ctx) => {
 
   footer = ctx.AddSlot({ id: "assistant-timestamp", at: "session.message.footer", order: SLOT_ORDER, render })
 
-  // A pending timer outliving the half would resync a dead clock.
-  ctx.Disposing.Connect(() => clock.stop())
+  // F1 (gate): a settled footer is memoized, so a turn whose timestamp the
+  // timeline learned AFTER the turn settled kept [time unavailable] forever -
+  // nothing called `render` again, and a memo version can only rebuild a render
+  // that happens. The fix is the host's own signal: Timeline.Changed "Fires when
+  // the active session's turn list changes" (opencode.d.ts:10943-10944), and
+  // Contribution.Refresh() "Asks the host to call the contribution's `show`,
+  // `list` or `render` again" (:403). Once render runs again, the memo version
+  // already carries the timestamp, so the rebuild is automatic.
+  // `Signal.Connect(callback): Connection` (interface Signal :367, :369) returns
+  // a handle, so we keep it and call Connection.Disconnect() (:391, :395) in the
+  // teardown - we do NOT assume the host drops signal connections for us.
+  // api.md:114 documents automatic withdrawal only for `Add*` handles ("Every
+  // `Add*` method returns a handle the host withdraws with the plugin half"),
+  // which says nothing about Connect, so the Disconnect here is the guarantee.
+  // COST, accepted: one timeline change re-renders every footer of this slot.
+  // Bounded because an unchanged memo is a no-op - "An unchanged frame costs no
+  // script call" (:430). No timer, no polling.
+  const timelineChanged =
+    Timeline && Timeline.Changed
+      ? Timeline.Changed.Connect(() => {
+          if (footer) footer.Refresh()
+        })
+      : null
+
+  // A pending timer outliving the half would resync a dead clock, and a live
+  // signal connection would refresh a withdrawn slot; both go in the same breath.
+  ctx.Disposing.Connect(() => {
+    clock.stop()
+    if (timelineChanged) timelineChanged.Disconnect()
+  })
 })
