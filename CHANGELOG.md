@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.2.2 - 2026-12-17
+
+### Fixed — the stamp was attributed to the wrong message
+Owner's live session, and the sentence is the bug report: *"which makes them appear
+to be tied to my bubble rather than the turn above."* A bare bracketed time on the
+line directly above a right-aligned user bubble is read as the reader's own message.
+Coverage was re-checked first and was **not** the problem: one footer per assistant
+block, at the block end, ~32 units above the next user message; the earlier "only the
+newest turn is stamped" report was a scrolled-view artifact (see the paging note in
+README LIMITATIONS — Desktop projects a 20-message page per approach of the top).
+
+**Fix:** every stamp now carries one fixed literal prefix, `assistant turn end: `, in
+the same single `ui.text` node — default render `assistant turn end: 12-17 8:13 PM`.
+The prefix is hardcoded, **not** an option: a configurable label is a second surface
+(docs, validation, locale) bought for no stated need, and one label keeps that honest.
+Failure markers (`[time unavailable]`, the unsupported-zone marker) stay **unlabelled**
+— they are already loud and self-describing, and `assistant turn end: [time
+unavailable]` would attribute a time to a turn that produced none. The suite asserts
+the label appears exactly once on every stamp format and appears in **no** marker.
+
+**The wording is a display choice, not a data claim, and this release does not settle
+what the number marks.** Upstream documents `TurnSummary.timestamp` only as *"Epoch
+timestamp in milliseconds, or 0 when unknown"*, with `completed` kept as a separate
+field; nothing we can cite says whether the value is a turn's start or its end. So the
+docs deliberately avoid "completion time" / "the moment the turn finished", in prose
+and in code comments alike. If the wording is later shown to be wrong, the sentence
+changes — not the data path.
+
+### Fixed — presets dropped their brackets (no loss)
+`compact` → `MM-DD h:mm A`, `time-only` → `h:mm A`, `iso` → `YYYY-MM-DD HH:mm:ss`. The
+brackets existed to visually fence a bare, unlabeled stamp; with a label word in front
+they are noise. Nothing is lost, and this is asserted rather than argued: brackets are
+literal characters in the token grammar, so `"format": "[MM-DD h:mm A]"` reproduces
+0.2.1 byte for byte — checked for all three presets at both the core-format level and
+the rendered level.
+
+### Fixed — the stamp read as attached to the reader's own message
+A live user reported it from his pixels, and the sentence is the bug report:
+*"which makes them appear to be tied to my bubble rather than the turn above."*
+The stamp sat at the **right** edge of the footer line, one line above his own
+right-aligned user bubble, while the turn's own meta
+(`DeepSeek V4.1 Flash 1017 · 25m 12s · 319.0 tok/s`) is left-anchored.
+
+**Cause:** `ui.row({ w: "full", justify: "end" })` in the footer render. That
+justification was correct for the 0.1.x plugin, which stamped **user** rows, and it
+came across with the styling during the port. Timezone, format and the timestamp
+source were never involved and did not change.
+
+**Fix:** the footer render returns a bare
+`ui.text(stamp, { color: "text-weaker", size: 11, mono, tabular, noWrap })` — no
+wrapper, no `w`, no `justify`, no `grow`, no spacer, no margins — and the same bare
+shape for the loud `[time unavailable]` marker. The host wraps plugin footer content
+in `col().key("plugin-message-footer").w_full()`
+(`packages/desktop/crates/session-view/src/timeline/tail.rs:132-135` at `v2.6.3`),
+whose cross-axis default is `start`, so the text lands flush left on its own line
+immediately under the turn's meta row (`tail/settled.rs:107` `row().key("meta")`).
+`text-weaker` is kept deliberately: its own d.ts line (`:23`) reads "Tertiary text:
+hints, placeholders and timestamps."
+
+### Found while fixing it — inline placement is not reachable
+Placing the stamp *beside* the meta text is not available to any contribution point.
+Our node is a **sibling** of the lane, appended by `wrap_tail`
+(`tail.rs:132-135`), and the lane's height is decided before plugin content exists
+(`lane_h` at `tail.rs:348`, applied at `:351`). Own-line-under-meta is therefore the
+honest ceiling, not a half-measure — and the host's `mt(4.0)`/`gap(4.0)` on that
+column is its own "belongs to the block above" rhythm, with the next prompt separated
+by L-class space (`rhythm.rs:30-35`: `S=16`, `M=20`, `L=32`).
+
+### Added — ALIGN-SAFE sweep
+A new suite leg walks the **rendered** node tree from the fake host for the stamp,
+marker, unresolved-zone and streaming paths and asserts no push-right prop
+(`justify`/`w`/`grow`/`flex`/`alignSelf`/`justifyContent`), no `spacer`, and no
+compensation length (`mt/mb/pt/pb/pad/h/gap/…`) — structural, because a runtime-computed
+prop would pass a source grep and still push the stamp right. Three seeded controls
+fire first: the 0.2.1 `row({w:"full", justify:"end"})` wrapper, a spacer, and
+`mt/h` padding. Prints `ALIGN-SAFE: 0 right-push props in footer render`. README's
+`docs/stamps.png` caption is corrected too — it had begun claiming 0.2.x stamps sit
+right-aligned, and it is a 2.4.1 DOM-build screenshot that shows neither that
+placement nor assistant-only coverage.
+
+Versions move to `0.2.2` in both `package.json` and `plugin.toml`, since the host
+displays the manifest version.
+
 ## 0.2.1 - 2026-12-17
 
 ### Fixed — stamps showed UTC to a local-time user

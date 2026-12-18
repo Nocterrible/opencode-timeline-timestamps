@@ -11,3 +11,9 @@ Newest entry at the bottom. One line per decision: `date | who | decided | rejec
 2026-12-17 | coder | refused every unresolvable timezone with the loud marker and one console.error, deleting the partsReader-null-falls-back-to-local path | rejected keeping IANA names as accepted-but-degraded, and rejected carrying the legacy-parity sweep whose baseline was the script-local getter | because the bug was a silent substitution of another zone, and a test baseline built on the falsified mechanism would have pinned the bug into the suite
 
 2026-12-17 | coder | documented that options changes do not hot-apply to the window half on 1.1.1 (server took the new value, window kept the old reader; /api/location/reload recomputes revision without fingerprinting content) | rejected keeping the 0.1.x comment claiming the host reloads the plugin when options change | because the comment was measured false today, and an ops instruction a user cannot rely on costs them a debugging session we already paid for
+
+2026-12-17 | architect+coder | left-align the footer stamp as a bare ui.text (own line under host meta) | rejected inline placement and rejected padding compensation | because the footer slot is a sibling column with the lane height fixed before plugin content exists (tail.rs:132-135,347-349) and lengths are host-scaled logical points
+
+2026-12-17 | architect+owner | label the footer stamp with a fixed literal prefix (shipped as "assistant turn end: ") and left-align it | rejected a bare timestamp and rejected a configurable label | because an unlabeled time above a right-aligned user bubble is read as the user's, and one label keeps the option surface honest
+
+2026-12-17 | owner | label wording assistant turn end: replaces reply | rejected a configurable label | owner's wording choice

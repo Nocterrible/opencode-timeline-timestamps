@@ -10,14 +10,19 @@
 // import fails here instead of shipping.
 //
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
-// 16i-16m/18 are the 0.2.1 timezone fix. SIZE: this file is over 800 lines, past the
-// fleet's 450 target and approaching the 900 split threshold. It stays whole on
-// purpose, and the reason is the fleet's own trap: "green over an unnamed subset".
-// The runner is one command printing one PASS line, and `n` is the assertion count;
-// splitting the suites across modules makes a silently-unloaded file look like a
-// smaller pass. If it is split, do it with the count pinned (4253 at this commit)
-// and assert the sum, not just green. Seam, when that happens: test/harness.cjs
-// (loadCjs/assert/quiet/helpers), core legs 1-10 and 18, host legs 11-17.
+// 16i-16m/18 are the 0.2.1 timezone fix; 19 is the 0.2.2 alignment sweep; 20 is the
+// 0.2.2 attribution label.
+// SIZE - 972 lines: more than double the fleet's 450 target and well past the ~900
+// split threshold, so this is the required justification, not a silent number. It
+// stays one file because of the fleet's own trap, "green over an unnamed subset": the
+// runner is one command printing one PASS line and `n` is the assertion count, so a
+// split across modules makes a silently-unloaded file look like a smaller pass - and a
+// behaviour fix is the wrong moment to discover that. OWED DEBT, in its own change,
+// at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10
+// and 18-20, host legs 11-17; split against a pinned count and assert the SUM equals
+// the pinned number, not merely that the run is green.
+// Pinned count: 4283. If you add or remove an assertion, change this number in the
+// same commit - the header and the printed PASS must agree.
 const fs = require("fs")
 const path = require("path")
 
@@ -143,7 +148,7 @@ for (let i = 0; i < 2000; i++) {
 // 1b. Midnight/noon edges: local hours 0/11/12/13 -> 12 AM / 11 AM / 12 PM / 1 PM.
 // Instants are built with Date.UTC at a ZERO host offset, so "local" is UTC and the
 // expected string is a literal - no dependence on the machine running the test.
-for (const [h, m, expected] of [[0, 37, "12:37 AM]"], [11, 4, "11:04 AM]"], [12, 15, "12:15 PM]"], [13, 26, "1:26 PM]"]]) {
+for (const [h, m, expected] of [[0, 37, "12:37 AM"], [11, 4, "11:04 AM"], [12, 15, "12:15 PM"], [13, 26, "1:26 PM"]]) {
   for (const day of [15, 16]) {
     const ms = Date.UTC(2026, 9, day, h, m, 0, 0)
     const decided = core.decideStamp({ turnMs: ms, completed: true, offset: 0, timezone: "local", zoneAt: zeroOffsetAt })
@@ -156,23 +161,29 @@ for (const [h, m, expected] of [[0, 37, "12:37 AM]"], [11, 4, "11:04 AM]"], [12,
 // raw render path and the formatWith path init.js uses.
 const epoch = Date.UTC(2026, 10, 25, 9, 8, 0)
 const utc = core.partsReader("+00:00")
-assert(compact(utc, epoch) === "[11-25 9:08 AM]", "preset compact @ +00:00")
-assert(core.renderStamp(core.PRESETS["time-only"], utc(epoch)) === "[9:08 AM]", "preset time-only @ +00:00")
-assert(core.renderStamp(core.PRESETS.iso, utc(epoch)) === "[2026-11-25 09:08:00]", "preset iso @ +00:00")
-assert(core.formatWith(core.PRESETS.compact, utc, epoch) === "[11-25 9:08 AM]", "formatWith compact @ +00:00")
+assert(compact(utc, epoch) === "11-25 9:08 AM", "preset compact @ +00:00 (brackets dropped in 0.2.2; label is added at render)")
+assert(core.renderStamp(core.PRESETS["time-only"], utc(epoch)) === "9:08 AM", "preset time-only @ +00:00")
+assert(core.renderStamp(core.PRESETS.iso, utc(epoch)) === "2026-11-25 09:08:00", "preset iso @ +00:00")
+assert(core.formatWith(core.PRESETS.compact, utc, epoch) === "11-25 9:08 AM", "formatWith compact @ +00:00")
+// The no-loss argument for dropping the brackets, asserted rather than argued:
+// brackets are literal characters in the token grammar, so the 0.2.1 shape is one
+// option value away, byte for byte.
+assert(core.renderStamp("[MM-DD h:mm A]", utc(epoch)) === "[11-25 9:08 AM]", "literal bracketed pattern reproduces 0.2.1 compact exactly")
+assert(core.renderStamp("[h:mm A]", utc(epoch)) === "[9:08 AM]", "literal bracketed pattern reproduces 0.2.1 time-only exactly")
+assert(core.renderStamp("[YYYY-MM-DD HH:mm:ss]", utc(epoch)) === "[2026-11-25 09:08:00]", "literal bracketed pattern reproduces 0.2.1 iso exactly")
 assert(core.formatWith(core.PRESETS.compact, utc, NaN) === undefined, "formatWith non-finite -> undefined")
 
 // 3. Fixed offsets: epoch shift + UTC-field read, including the date roll.
 const noon = Date.UTC(2026, 0, 15, 12, 0, 0)
-assert(compact(core.partsReader("+05:30"), noon) === "[01-15 5:30 PM]", "offset +05:30")
-assert(compact(core.partsReader("-08:00"), noon) === "[01-15 4:00 AM]", "offset -08:00")
-assert(compact(core.partsReader("+14:00"), noon) === "[01-16 2:00 AM]", "offset +14:00 date roll")
+assert(compact(core.partsReader("+05:30"), noon) === "01-15 5:30 PM", "offset +05:30")
+assert(compact(core.partsReader("-08:00"), noon) === "01-15 4:00 AM", "offset -08:00")
+assert(compact(core.partsReader("+14:00"), noon) === "01-16 2:00 AM", "offset +14:00 date roll")
 
 // 3b. Fixed-offset regression - the branch the owner relies on tonight. Output must
 // match 535e733 exactly and must NOT be perturbed by whatever the host zone is:
 // resolveZone's fixed branch never consults the host bridge.
 for (const hostBridge of [() => -28800, () => 0, () => 45900]) {
-  for (const [spec, expected] of [["-08:00", "[01-15 4:00 AM]"], ["+05:30", "[01-15 5:30 PM]"], ["-8:00", "[01-15 4:00 AM]"]]) {
+  for (const [spec, expected] of [["-08:00", "01-15 4:00 AM"], ["+05:30", "01-15 5:30 PM"], ["-8:00", "01-15 4:00 AM"]]) {
     const viaDecide = core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: spec, zoneAt: hostBridge })
     assert(core.formatWith(core.PRESETS.compact, utcRead, viaDecide.ms) === expected, `fixed ${spec} is immune to the host zone (render path)`)
     assert(core.formatWith(core.PRESETS.compact, core.partsReader(spec), noon) === expected, `fixed ${spec} is immune to the host zone (helper path)`)
@@ -222,8 +233,8 @@ assert(core.zoneErrorText({ kind: "no-host", spec: "local" }).includes("System.U
 const dstOffsetAt = (ms) => (new Date(ms).getUTCMonth() < 6 ? -28800 : -25200)
 const janStamp = core.decideStamp({ turnMs: Date.UTC(2026, 0, 15, 12, 0, 0), completed: true, offset: 0, timezone: "local", zoneAt: dstOffsetAt })
 const julStamp = core.decideStamp({ turnMs: Date.UTC(2026, 6, 15, 12, 0, 0), completed: true, offset: 0, timezone: "local", zoneAt: dstOffsetAt })
-assert(core.formatWith(core.PRESETS["time-only"], utcRead, janStamp.ms) === "[4:00 AM]", "DST: January stamp resolves to the -08:00 side")
-assert(core.formatWith(core.PRESETS["time-only"], utcRead, julStamp.ms) === "[5:00 AM]", "DST: July stamp resolves to the -07:00 side")
+assert(core.formatWith(core.PRESETS["time-only"], utcRead, janStamp.ms) === "4:00 AM", "DST: January stamp resolves to the -08:00 side")
+assert(core.formatWith(core.PRESETS["time-only"], utcRead, julStamp.ms) === "5:00 AM", "DST: July stamp resolves to the -07:00 side")
 assert(janStamp.version.endsWith("|z-28800") && julStamp.version.endsWith("|z-25200"), "DST: the memo version carries the per-instant zone offset")
 const switchAt = Date.UTC(2026, 2, 8, 9, 0, 0) // the fake host flips its answer here
 const beforeSwitch = core.decideStamp({ turnMs: switchAt - 60000, completed: true, offset: 0, timezone: "local", zoneAt: (ms) => (ms < switchAt ? -28800 : -25200) })
@@ -459,7 +470,11 @@ async function run() {
       return node
     },
   })
-  const stampOf = (node) => (node && node.children ? node.children[0] : undefined)
+  // Since 0.2.2 the footer render returns a BARE ui.text node, so the stamp IS the
+  // rendered node - no wrapper to unwrap. Identity on purpose: if a wrapper ever
+  // comes back, .kind will not be "text" and the assertions below fail loudly
+  // rather than quietly reading the wrapper's props.
+  const stampOf = (node) => node
   const PROPS = { sessionId: "ses_1", messageId: "msg_a1", completed: true }
   const TURNED = [{ id: "t1", messageId: "msg_a1", role: "assistant", text: "hi", timestamp: TURN_MS, steps: 1, completed: true }]
   // A healthy setup logs its zone line, so "did it touch Http?" has to be asked of
@@ -490,10 +505,10 @@ async function run() {
   assert(host.teardown.length === 1, "init: connects to ctx.Disposing for clock teardown")
 
   const view = memoize()
-  const row = host.slots[0].render(view, PROPS)
-  assert(row && row.kind === "row" && row.props.w === "full" && row.props.justify === "end", "init: geometry is one full-width row, justified end")
-  const label = stampOf(row)
-  assert(label && label.kind === "text" && label.content === "[12-17 9:40 AM]", "init: default compact stamp renders the owner's format")
+  const stampNode = host.slots[0].render(view, PROPS)
+  const label = stampOf(stampNode)
+  assert(label.kind === "text" && !label.children, "init: the stamp is a bare ui.text, not a wrapper node")
+  assert(label && label.kind === "text" && label.content === "assistant turn end: 12-17 9:40 AM", "init: default compact stamp renders the labelled owner format")
   assert(label.props.color === "text-weaker" && label.props.size === 11 && label.props.mono === true && label.props.tabular === true && label.props.noWrap === true, "init: muted mono tabular 11px text-weaker")
   assert(view.calls.length === 1 && view.calls[0].key === "stamp" && view.calls[0].version.startsWith("stamp|"), "init: one memo, one key, version names the branch")
 
@@ -545,10 +560,10 @@ async function run() {
     Http: { FetchAsync: () => Promise.reject(new Error("unused")) },
   })
   await quiet(() => initModule.__setup(Object.assign(idHost, { options: { timezone: "+00:00" } })))
-  assert(stampOf(idHost.slots[0].render(memoize(), { sessionId: "ses_unknown", messageId: "msg_a1", completed: true })).content === "[12-17 9:40 AM]", "init: a sessionId the timeline does not key on falls back to the active session")
+  assert(stampOf(idHost.slots[0].render(memoize(), { sessionId: "ses_unknown", messageId: "msg_a1", completed: true })).content === "assistant turn end: 12-17 9:40 AM", "init: a sessionId the timeline does not key on falls back to the active session")
   assert(asked.length === 2 && asked[0] === "ses_unknown" && asked[1] === undefined, "init: specified session first, then undefined - never an empty string")
   asked.length = 0
-  assert(stampOf(idHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })).content === "[12-17 9:40 AM]", "init: no sessionId at all still stamps")
+  assert(stampOf(idHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })).content === "assistant turn end: 12-17 9:40 AM", "init: no sessionId at all still stamps")
   assert(asked.length === 1 && asked[0] === undefined, "init: missing sessionId calls Turns(undefined) once")
 
   // 16f. source "system" (default) makes NO request at all; the shape sent when
@@ -623,7 +638,7 @@ async function run() {
   assert(refreshesLate === 1, "F1: a timeline change calls Contribution.Refresh()")
   const viewCaught = memoize()
   const caught = stampOf(lateHost.slots[0].render(viewCaught, PROPS))
-  assert(caught.content === "[12-17 9:40 AM]" && caught.props.color === "text-weaker", "F1: the late timestamp replaces the marker after the change")
+  assert(caught.content === "assistant turn end: 12-17 9:40 AM" && caught.props.color === "text-weaker", "F1: the late timestamp replaces the marker after the change")
   assert(viewCaught.calls[0].key === "stamp" && viewCaught.calls[0].version.startsWith("stamp|"), "F1: same memo key, version moved off 'late', so the memo rebuilds")
   assert(lateHost.teardown.length === 1, "F1: one teardown registered")
   await quiet(() => lateHost.teardown[0]())
@@ -676,7 +691,7 @@ async function run() {
     const label = stampOf(localHost.slots[0].render(memoize(), PROPS))
     return [label.content, label.props.color]
   })
-  assert(localReport.result[0] === "[12-17 1:40 AM]", '"local" renders the host zone, not the UTC instant')
+  assert(localReport.result[0] === "assistant turn end: 12-17 1:40 AM", '"local" renders the host zone, not the UTC instant')
   assert(localReport.result[1] === "text-weaker", "a resolved stamp keeps the muted treatment, not the warning")
   assert(selfCheckLines(localReport.lines).length === 1, "the self-check emits exactly one diagnostic line per setup")
   const triple = selfCheckLines(localReport.lines)[0] || ""
@@ -723,7 +738,7 @@ async function run() {
   assert(claimReport.lines.filter((line) => line.includes("runtime TZ claim: 0")).length === 1, "the diagnostic carries the runtime's own claim")
   assert(claimReport.warns.length === 0 && claimReport.errors.length === 0, "FIX-5: a UTC-claiming sandbox on a healthy install raises NO warn and NO error")
   assert(claimReport.lines.filter((line) => line.includes("sandbox reports UTC (getTimezoneOffset 0)")).length === 1, "the fact is still logged once, as info")
-  assert(claimReport.result[0] === "[12-17 1:40 AM]", "the warn does not change the render - the host offset still decides")
+  assert(claimReport.result[0] === "assistant turn end: 12-17 1:40 AM", "the info note does not change the render - the host offset still decides")
   assert(claimReport.result[1] === "text-weaker", "and the stamp is not demoted to the marker")
 
   // 17. MODEL-BLIND static audit, and its own positive control (F3, gate).
@@ -839,6 +854,110 @@ async function run() {
   for (const hit of cleanSafety) console.log(`ZONE-SAFE HIT ${hit}`)
   assert(cleanSafety.length === 0, "no script-side local getter and no Intl use survive in the shipped half")
   console.log(`ZONE-SAFE: ${cleanSafety.length} local getters or Intl uses in the shipped half`)
+
+  // 19. ALIGN-SAFE. 0.2.1 pushed the stamp to the right edge (ui.row({w:"full",
+  // justify:"end"})) - right for the 0.1.x USER-row mechanism it came from, wrong
+  // for an assistant-turn stamp, where it read as attached to the reader's own
+  // right-aligned bubble. The footer must be a bare text node that the host's own
+  // start-aligned column places flush left. Swept on the RENDERED tree the fake host
+  // captures, not on source text: a prop computed at runtime would pass a grep and
+  // still push the stamp right.
+  const PUSH_PROPS = ["justify", "w", "grow", "flex", "alignSelf", "justifyContent"]
+  const LENGTH_PROPS = ["mt", "mb", "ml", "mr", "pt", "pb", "pl", "pr", "pad", "px", "py", "h", "minW", "maxW", "gap"]
+  function sweepAlign(nodes) {
+    const hits = []
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return
+      if (node.kind === "spacer") hits.push("spacer node")
+      const props = node.props || {}
+      for (const key of PUSH_PROPS) if (props[key] !== undefined) hits.push(`${key}=${JSON.stringify(props[key])}`)
+      for (const key of LENGTH_PROPS) if (props[key] !== undefined) hits.push(`length ${key}=${JSON.stringify(props[key])}`)
+      if (Array.isArray(node.children)) node.children.forEach(walk)
+    }
+    nodes.forEach(walk)
+    return hits
+  }
+
+  // Seeded controls first: the 0.2.1 wrapper and a spacer must both be caught, or a
+  // clean 0 below means nothing.
+  const seededWrap = sweepAlign([{ kind: "row", props: { w: "full", justify: "end" }, children: [{ kind: "text", props: { color: "text-weaker" } }] }])
+  assert(seededWrap.length >= 2, "ALIGN-SAFE control: the sweep FIRES on the 0.2.1 row({w:\"full\", justify:\"end\"}) wrapper")
+  const seededSpacer = sweepAlign([{ kind: "spacer", props: {} }])
+  assert(seededSpacer.length === 1, "ALIGN-SAFE control: the sweep FIRES on a spacer node")
+  const seededPad = sweepAlign([{ kind: "text", props: { mt: 4, h: 13 } }])
+  assert(seededPad.length === 2, "ALIGN-SAFE control: the sweep FIRES on compensation lengths (mt/h)")
+
+  // Every renderable footer state, rendered for real.
+  const alignStampHost = makeHost({ Timeline: { Turns: () => TURNED } })
+  const alignMarkerHost = makeHost({ Timeline: { Turns: () => [] } })
+  const alignZoneHost = makeHost({ Timeline: { Turns: () => TURNED } })
+  // Setup AND render inside quiet(): the Denver host legitimately raises its refusal
+  // at render time, and a stray console.error escaping the capture would read as a
+  // real defect in an otherwise green run.
+  const alignRun = await quiet(async () => {
+    initModule.__setup(Object.assign(alignStampHost, { options: { timezone: "+00:00" } }))
+    initModule.__setup(Object.assign(alignMarkerHost, { options: { timezone: "+00:00" } }))
+    initModule.__setup(Object.assign(alignZoneHost, { options: { timezone: "America/Denver" } }))
+    return [
+      alignStampHost.slots[0].render(memoize(), PROPS),
+      alignMarkerHost.slots[0].render(memoize(), PROPS),
+      alignZoneHost.slots[0].render(memoize(), PROPS),
+      alignStampHost.slots[0].render(memoize(), { sessionId: "ses_1", messageId: "msg_live", completed: false }),
+    ]
+  })
+  const alignTrees = alignRun.result
+  assert(alignTrees[0].kind === "text" && alignTrees[0].content === "assistant turn end: 12-17 9:40 AM", "ALIGN: the stamp path renders a bare labelled text node")
+  assert(alignTrees[1].kind === "text" && alignTrees[1].content === core.MISSING, "ALIGN: the marker path renders a bare text node")
+  assert(alignTrees[2].kind === "text" && alignTrees[2].props.color === "status-warning", "ALIGN: the unresolved-zone marker is bare text too")
+  assert(alignTrees[3] === null, "ALIGN: a streaming turn renders nothing at all")
+  assert(alignRun.lines.filter((line) => line.includes("America/Denver")).length === 1, "ALIGN: the bare-text change did not disturb the once-only zone refusal")
+  const cleanAlign = sweepAlign(alignTrees)
+  for (const hit of cleanAlign) console.log(`ALIGN HIT ${hit}`)
+  assert(cleanAlign.length === 0, "ALIGN-SAFE: footer render emits no push-right prop, no spacer, and no compensation length")
+  console.log(`ALIGN-SAFE: ${cleanAlign.length} right-push props in footer render`)
+
+  // 20. ATTRIBUTION LABEL. An unlabeled time on the line above a right-aligned user
+  // bubble reads as the reader's own message, so every stamp carries one fixed
+  // literal prefix. The wording is a DISPLAY choice, not a claim about what the
+  // number marks: TurnSummary.timestamp is documented only as "Epoch timestamp in
+  // milliseconds, or 0 when unknown" (opencode.d.ts:9053) with `completed` kept as a
+  // separate field, so nothing here asserts start-versus-end.
+  const labelTurns = () => [{ id: "t1", messageId: "msg_a1", role: "assistant", text: "hi", timestamp: Date.UTC(2026, 11, 17, 20, 13, 45), steps: 1, completed: true }]
+  const labelRun = await quiet(async () => {
+    const stamps = {}
+    for (const fmt of ["compact", "time-only", "iso", "[MM-DD h:mm A]"]) {
+      const h = makeHost({ Timeline: { Turns: labelTurns } })
+      initModule.__setup(Object.assign(h, { options: { timezone: "+00:00", format: fmt } }))
+      const node = stampOf(h.slots[0].render(memoize(), PROPS))
+      stamps[fmt] = { text: node.content, props: node.props }
+    }
+    // every failure path, rendered for real: no turn, no host zone service, bad zone
+    const noTurn = makeHost({ Timeline: { Turns: () => [] } })
+    const noSystem = makeHost({ Timeline: { Turns: labelTurns }, System: null })
+    const badZone = makeHost({ Timeline: { Turns: labelTurns } })
+    initModule.__setup(Object.assign(noTurn, { options: { timezone: "+00:00" } }))
+    initModule.__setup(Object.assign(noSystem, { options: {} }))
+    initModule.__setup(Object.assign(badZone, { options: { timezone: "Etc/GMT+5" } }))
+    const markers = [noTurn, noSystem, badZone].map((h) => stampOf(h.slots[0].render(memoize(), PROPS)).content)
+    return { stamps, markers }
+  })
+  const stampText = (f) => labelRun.result.stamps[f].text
+  assert(stampText("compact") === "assistant turn end: 12-17 8:13 PM", "label: default renders exactly `assistant turn end: 12-17 8:13 PM`")
+  assert(stampText("time-only") === "assistant turn end: 8:13 PM", "label: time-only renders `assistant turn end: 8:13 PM`")
+  assert(stampText("iso") === "assistant turn end: 2026-12-17 20:13:45", "label: iso renders the full stamp, prefixed once")
+  assert(stampText("[MM-DD h:mm A]") === "assistant turn end: [12-17 8:13 PM]", "label: the bracketed option still yields the 0.2.1 shape, prefixed once (no-loss path)")
+  for (const fmt of ["compact", "time-only", "iso", "[MM-DD h:mm A]"]) {
+    assert(stampText(fmt).split("assistant turn end:").length - 1 === 1, `label appears exactly once in the ${fmt} stamp`)
+    const props = labelRun.result.stamps[fmt].props
+    assert(
+      props.color === "text-weaker" && props.size === 11 && props.mono === true && props.tabular === true && props.noWrap === true && props.truncate === true,
+      `label: ${fmt} keeps the bare-text props incl. truncate (UiTextProps:1419-1420)`,
+    )
+  }
+  labelRun.result.markers.forEach((text, i) => {
+    assert(text === core.MISSING, `marker path ${i} still renders the loud marker text, unchanged`)
+    assert(!text.includes("assistant turn end:") && !text.includes("reply"), `marker path ${i} carries no label`)
+  })
 }
 
 run()
