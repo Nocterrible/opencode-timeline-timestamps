@@ -47,7 +47,7 @@ const core = require("./stamp-core")
 const network = require("./clock")
 const turnEnd = require("./turn-end")
 
-// SIZE (0.2.3): 715 lines after the gate's F1 fix - past the 450 target, under
+// SIZE (0.2.3): 716 lines after the gate's F1 fix - past the 450 target, under
 // the 900 line where a split or a justification becomes mandatory; this
 // paragraph is the justification. The
 // growth is one seam deep - lazy Server/Sessions acquisition, the verdict cache,
