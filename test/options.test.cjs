@@ -508,7 +508,7 @@ async function run() {
   const stampNode = host.slots[0].render(view, PROPS)
   const label = stampOf(stampNode)
   assert(label.kind === "text" && !label.children, "init: the stamp is a bare ui.text, not a wrapper node")
-  assert(label && label.kind === "text" && label.content === "assistant turn end: 12-17 9:40 AM", "init: default compact stamp renders the labelled owner format")
+  assert(label && label.kind === "text" && label.content === "assistant turn start: 12-17 9:40 AM", "init: default compact stamp renders the labelled owner format")
   assert(label.props.color === "text-weaker" && label.props.size === 11 && label.props.mono === true && label.props.tabular === true && label.props.noWrap === true, "init: muted mono tabular 11px text-weaker")
   assert(view.calls.length === 1 && view.calls[0].key === "stamp" && view.calls[0].version.startsWith("stamp|"), "init: one memo, one key, version names the branch")
 
@@ -560,10 +560,10 @@ async function run() {
     Http: { FetchAsync: () => Promise.reject(new Error("unused")) },
   })
   await quiet(() => initModule.__setup(Object.assign(idHost, { options: { timezone: "+00:00" } })))
-  assert(stampOf(idHost.slots[0].render(memoize(), { sessionId: "ses_unknown", messageId: "msg_a1", completed: true })).content === "assistant turn end: 12-17 9:40 AM", "init: a sessionId the timeline does not key on falls back to the active session")
+  assert(stampOf(idHost.slots[0].render(memoize(), { sessionId: "ses_unknown", messageId: "msg_a1", completed: true })).content === "assistant turn start: 12-17 9:40 AM", "init: a sessionId the timeline does not key on falls back to the active session")
   assert(asked.length === 2 && asked[0] === "ses_unknown" && asked[1] === undefined, "init: specified session first, then undefined - never an empty string")
   asked.length = 0
-  assert(stampOf(idHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })).content === "assistant turn end: 12-17 9:40 AM", "init: no sessionId at all still stamps")
+  assert(stampOf(idHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })).content === "assistant turn start: 12-17 9:40 AM", "init: no sessionId at all still stamps")
   assert(asked.length === 1 && asked[0] === undefined, "init: missing sessionId calls Turns(undefined) once")
 
   // 16f. source "system" (default) makes NO request at all; the shape sent when
@@ -638,7 +638,7 @@ async function run() {
   assert(refreshesLate === 1, "F1: a timeline change calls Contribution.Refresh()")
   const viewCaught = memoize()
   const caught = stampOf(lateHost.slots[0].render(viewCaught, PROPS))
-  assert(caught.content === "assistant turn end: 12-17 9:40 AM" && caught.props.color === "text-weaker", "F1: the late timestamp replaces the marker after the change")
+  assert(caught.content === "assistant turn start: 12-17 9:40 AM" && caught.props.color === "text-weaker", "F1: the late timestamp replaces the marker after the change")
   assert(viewCaught.calls[0].key === "stamp" && viewCaught.calls[0].version.startsWith("stamp|"), "F1: same memo key, version moved off 'late', so the memo rebuilds")
   assert(lateHost.teardown.length === 1, "F1: one teardown registered")
   await quiet(() => lateHost.teardown[0]())
@@ -691,7 +691,7 @@ async function run() {
     const label = stampOf(localHost.slots[0].render(memoize(), PROPS))
     return [label.content, label.props.color]
   })
-  assert(localReport.result[0] === "assistant turn end: 12-17 1:40 AM", '"local" renders the host zone, not the UTC instant')
+  assert(localReport.result[0] === "assistant turn start: 12-17 1:40 AM", '"local" renders the host zone, not the UTC instant')
   assert(localReport.result[1] === "text-weaker", "a resolved stamp keeps the muted treatment, not the warning")
   assert(selfCheckLines(localReport.lines).length === 1, "the self-check emits exactly one diagnostic line per setup")
   const triple = selfCheckLines(localReport.lines)[0] || ""
@@ -738,7 +738,7 @@ async function run() {
   assert(claimReport.lines.filter((line) => line.includes("runtime TZ claim: 0")).length === 1, "the diagnostic carries the runtime's own claim")
   assert(claimReport.warns.length === 0 && claimReport.errors.length === 0, "FIX-5: a UTC-claiming sandbox on a healthy install raises NO warn and NO error")
   assert(claimReport.lines.filter((line) => line.includes("sandbox reports UTC (getTimezoneOffset 0)")).length === 1, "the fact is still logged once, as info")
-  assert(claimReport.result[0] === "assistant turn end: 12-17 1:40 AM", "the info note does not change the render - the host offset still decides")
+  assert(claimReport.result[0] === "assistant turn start: 12-17 1:40 AM", "the info note does not change the render - the host offset still decides")
   assert(claimReport.result[1] === "text-weaker", "and the stamp is not demoted to the marker")
 
   // 17. MODEL-BLIND static audit, and its own positive control (F3, gate).
@@ -906,7 +906,7 @@ async function run() {
     ]
   })
   const alignTrees = alignRun.result
-  assert(alignTrees[0].kind === "text" && alignTrees[0].content === "assistant turn end: 12-17 9:40 AM", "ALIGN: the stamp path renders a bare labelled text node")
+  assert(alignTrees[0].kind === "text" && alignTrees[0].content === "assistant turn start: 12-17 9:40 AM", "ALIGN: the stamp path renders a bare labelled text node")
   assert(alignTrees[1].kind === "text" && alignTrees[1].content === core.MISSING, "ALIGN: the marker path renders a bare text node")
   assert(alignTrees[2].kind === "text" && alignTrees[2].props.color === "status-warning", "ALIGN: the unresolved-zone marker is bare text too")
   assert(alignTrees[3] === null, "ALIGN: a streaming turn renders nothing at all")
@@ -942,12 +942,12 @@ async function run() {
     return { stamps, markers }
   })
   const stampText = (f) => labelRun.result.stamps[f].text
-  assert(stampText("compact") === "assistant turn end: 12-17 8:13 PM", "label: default renders exactly `assistant turn end: 12-17 8:13 PM`")
-  assert(stampText("time-only") === "assistant turn end: 8:13 PM", "label: time-only renders `assistant turn end: 8:13 PM`")
-  assert(stampText("iso") === "assistant turn end: 2026-12-17 20:13:45", "label: iso renders the full stamp, prefixed once")
-  assert(stampText("[MM-DD h:mm A]") === "assistant turn end: [12-17 8:13 PM]", "label: the bracketed option still yields the 0.2.1 shape, prefixed once (no-loss path)")
+  assert(stampText("compact") === "assistant turn start: 12-17 8:13 PM", "label: default renders exactly `assistant turn start: 12-17 8:13 PM`")
+  assert(stampText("time-only") === "assistant turn start: 8:13 PM", "label: time-only renders `assistant turn start: 8:13 PM`")
+  assert(stampText("iso") === "assistant turn start: 2026-12-17 20:13:45", "label: iso renders the full stamp, prefixed once")
+  assert(stampText("[MM-DD h:mm A]") === "assistant turn start: [12-17 8:13 PM]", "label: the bracketed option still yields the 0.2.1 shape, prefixed once (no-loss path)")
   for (const fmt of ["compact", "time-only", "iso", "[MM-DD h:mm A]"]) {
-    assert(stampText(fmt).split("assistant turn end:").length - 1 === 1, `label appears exactly once in the ${fmt} stamp`)
+    assert(stampText(fmt).split("assistant turn start:").length - 1 === 1, `label appears exactly once in the ${fmt} stamp`)
     const props = labelRun.result.stamps[fmt].props
     assert(
       props.color === "text-weaker" && props.size === 11 && props.mono === true && props.tabular === true && props.noWrap === true && props.truncate === true,
@@ -956,7 +956,7 @@ async function run() {
   }
   labelRun.result.markers.forEach((text, i) => {
     assert(text === core.MISSING, `marker path ${i} still renders the loud marker text, unchanged`)
-    assert(!text.includes("assistant turn end:") && !text.includes("reply"), `marker path ${i} carries no label`)
+    assert(!text.includes("assistant turn start:") && !text.includes("assistant turn end:") && !text.includes("reply"), `marker path ${i} carries no label`)
   })
 }
 

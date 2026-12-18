@@ -11,22 +11,41 @@ block, at the block end, ~32 units above the next user message; the earlier "onl
 newest turn is stamped" report was a scrolled-view artifact (see the paging note in
 README LIMITATIONS — Desktop projects a 20-message page per approach of the top).
 
-**Fix:** every stamp now carries one fixed literal prefix, `assistant turn end: `, in
-the same single `ui.text` node — default render `assistant turn end: 12-17 8:13 PM`.
-The prefix is hardcoded, **not** an option: a configurable label is a second surface
-(docs, validation, locale) bought for no stated need, and one label keeps that honest.
+**Fix:** every stamp now carries one fixed literal prefix in the same single
+`ui.text` node — default render `assistant turn start: 12-17 8:13 PM`. The prefix is
+hardcoded, **not** an option: a configurable label is a second surface (docs,
+validation, locale) bought for no stated need, and one label keeps that honest.
 Failure markers (`[time unavailable]`, the unsupported-zone marker) stay **unlabelled**
-— they are already loud and self-describing, and `assistant turn end: [time
+— they are already loud and self-describing, and `assistant turn start: [time
 unavailable]` would attribute a time to a turn that produced none. The suite asserts
 the label appears exactly once on every stamp format and appears in **no** marker.
 
-**The wording is a display choice, not a data claim, and this release does not settle
-what the number marks.** Upstream documents `TurnSummary.timestamp` only as *"Epoch
-timestamp in milliseconds, or 0 when unknown"*, with `completed` kept as a separate
-field; nothing we can cite says whether the value is a turn's start or its end. So the
-docs deliberately avoid "completion time" / "the moment the turn finished", in prose
-and in code comments alike. If the wording is later shown to be wrong, the sentence
-changes — not the data path.
+**Label history inside this one unreleased version: `reply` → `assistant turn end:` →
+`assistant turn start:`.** 0.2.2 was never published, so the wording changed in place
+rather than burning a release on a word. The last change is a correctness call, not a
+taste call: the footer is keyed to the turn's **first assistant message** (the host
+uses that id so it stays stable across steps), so the value it prints is that anchor's
+instant — in the owner's fixture, 33 minutes before the turn completed
+(`msg_286db2246001JHl2Am1XyFfsQ8`: prompt `01:53:57.846Z`, first assistant created
+`01:53:57.883Z`, last assistant completed `02:26:49.495Z`, host `idle` marker
+`02:26:49.519Z`; start and end 1971.6 s apart).
+
+**What we can cite, and what we cannot.** Upstream documents `TurnSummary.timestamp`
+only as *"Epoch timestamp in milliseconds, or 0 when unknown"* (`opencode.d.ts:9053`,
+field `:9056`) and keeps `completed` as a separate field (*"Whether this turn has
+finished"*, `:9066`) — no start/end semantics. There is also **no turn-level HTTP
+surface** to verify against: the host's own `openapi.json` lists 175 paths with zero
+`turn`/`timeline` entries, so `Timeline.Turns()` is a window-half client service and
+the value cannot be checked outside the app. So **`start` is the best-supported
+reading, not a proven measurement**: the only footer attributable to a single turn (a
+19-second one) matches start and end equally and does not discriminate; the live read
+on the long fixture turn is the discriminator and is pending. Nothing in this repo
+claims "we measured that this is the turn's start".
+
+**A true end was refused, not overlooked:** the footer shows the turn's start instant;
+a true end would require a per-session message fetch, which this plugin deliberately
+does not do. One word is not worth a fetch every user pays forever, and start is the
+more useful number when scanning an overnight session.
 
 ### Fixed — presets dropped their brackets (no loss)
 `compact` → `MM-DD h:mm A`, `time-only` → `h:mm A`, `iso` → `YYYY-MM-DD HH:mm:ss`. The

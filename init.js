@@ -53,13 +53,17 @@ const SLOT_ORDER = 100
 
 // The attribution prefix, owner's wording. A fixed literal, deliberately NOT an
 // option: a configurable label buys a second surface (docs, validation, locale) that
-// nobody asked for, and one string is what the misreading needs. It is a DISPLAY
-// choice, not a claim about the data: TurnSummary.timestamp is documented only as
-// "Epoch timestamp in milliseconds, or 0 when unknown" (opencode.d.ts:9053) with
-// `completed` as a separate field, so whether that number is the turn's start or its
-// end is NOT documented and is not asserted anywhere in this repo. See the render
-// comment and README LIMITATIONS.
-const LABEL = "assistant turn end: "
+// nobody asked for, and one string is what the misreading needs.
+// Why "start": our footer is keyed to the turn's FIRST assistant message (the host
+// uses that id so it stays stable across steps), so the datum is that anchor's
+// instant. Upstream documents no semantics for it - "Epoch timestamp in
+// milliseconds, or 0 when unknown" (opencode.d.ts:9053, field :9056) with `completed`
+// as a separate field (:9066) - and there is no turn-level HTTP surface to check
+// against (host openapi.json: 175 paths, zero turn/timeline entries). A literally
+// true "end" would need a per-session message fetch; this plugin deliberately does
+// not do that for one word. "start" is the best-supported reading, NOT a proven
+// measurement - README LIMITATIONS carries the honest status and the pending check.
+const LABEL = "assistant turn start: "
 
 module.exports = plugin.defineWindow((ctx) => {
   // Options are read ONCE, here, at setup. A change to this plugin's `options` in
@@ -310,15 +314,18 @@ module.exports = plugin.defineWindow((ctx) => {
       // words: "which makes them appear to be tied to my bubble rather than the turn
       // above." One fixed literal prefix, NOT an option: a configurable label is a
       // second surface to document, validate and get wrong.
-      // SEMANTIC HONESTY: the words "turn end" are the owner's display choice. They
-      // are NOT a claim that this number is when the turn completed - upstream
-      // documents TurnSummary.timestamp only as "Epoch timestamp in milliseconds, or 0
-      // when unknown" (opencode.d.ts:9053) and keeps `completed` as a separate field,
-      // so start-vs-end is undocumented. Do not write "completion time" in docs on the
-      // strength of this label, and do not "fix" the label by changing the data path.
+      // SEMANTIC HONESTY: "start" is the best-supported reading of this value, not a
+      // measurement-proven fact. The datum is the turn's FIRST ASSISTANT MESSAGE
+      // instant (the footer is keyed to that id so it stays stable across steps);
+      // upstream documents the field only as "Epoch timestamp in milliseconds, or 0
+      // when unknown" (opencode.d.ts:9053) with `completed` kept separately (:9066),
+      // and no turn-level HTTP surface exists to check against. Do NOT write in docs
+      // that we measured this to be the turn's start, and do not "fix" the label by
+      // adding a per-session message fetch - that cost was refused on purpose. The
+      // honest status and the pending live check live in README LIMITATIONS.
       // Failure paths are deliberately NOT labelled: [time unavailable] and the
       // unsupported-zone marker are already self-describing and loud, and
-      // "assistant turn end: [time unavailable]" would attribute a time to a turn that
+      // "assistant turn start: [time unavailable]" would attribute a time to a turn that
       // produced none.
       // noWrap + truncate (UiTextProps:1419-1420, "Ends with an ellipsis when it does
       // not fit"; api.md:2214): the label is longer than the timestamp, so at narrow

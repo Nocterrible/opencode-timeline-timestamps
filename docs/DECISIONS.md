@@ -17,3 +17,7 @@ Newest entry at the bottom. One line per decision: `date | who | decided | rejec
 2026-12-17 | architect+owner | label the footer stamp with a fixed literal prefix (shipped as "assistant turn end: ") and left-align it | rejected a bare timestamp and rejected a configurable label | because an unlabeled time above a right-aligned user bubble is read as the user's, and one label keeps the option surface honest
 
 2026-12-17 | owner | label wording assistant turn end: replaces reply | rejected a configurable label | owner's wording choice
+
+2026-12-17 | docs-lane | corrected README/CHANGELOG placement, citation, console-visibility and history wording (D1-D6: placement is host-layout-derived and not pixel-verified, full repo paths, live-verified log lines, unreleased-version history, dated screenshots) | rejected restating placement as measured fact and rejected citing short paths | because a doc that cites a snapshot or overstates a measurement teaches the next reader a fiction
+
+2026-12-17 | owner | relabel the footer "assistant turn start:" and document the anchor as the turn's first assistant message | rejected computing a true turn end from message data | because a per-session fetch costs every user forever for one word, and start is the more useful number when scanning an overnight session
