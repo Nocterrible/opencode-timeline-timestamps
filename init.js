@@ -1,0 +1,126 @@
+// Window half: a small muted stamp under each assistant turn in the session
+// timeline. Display-only by design - the plugin contributes one slot and reads;
+// it registers no server hook, so the model can never receive these times.
+//
+// Contract 1.21 (OpenCode Desktop 1.1.1 / CLI 2.6.3). Every host call below is
+// quoted from @opencode/plugin@2.6.3 gui-experimental/opencode.d.ts or from the
+// first-party plugins at ref v2.6.3:
+//   const plugin = require("@opencode/plugin")   // opencode.d.ts:11616 PluginLibrary
+//   module.exports = plugin.defineWindow((ctx) => {...})  // :11620, house style:
+//       packages/desktop/plugins/usage/init.js:17 (same line, same shape)
+//   const ui = require("@opencode/ui")           // :11621-ish require decl at :11798;
+//       first-party debug/init.js:8 does exactly this (ui is required, not global)
+//   ctx.options                                  // :11123 readonly options, @since 1.20
+//   ctx.AddSlot({id, at, order, render})         // :11267 AddSlot(spec: SlotSpec): Contribution
+//   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10224)
+//   view.Memo(key, version, build)               // :431 "calls `build` again only when
+//                                                    `version` changes ... Keep `key` unique"
+//   ctx.Disposing.Connect(...)                   // :11286 readonly Disposing: Signal<[DisposeReason]>
+// The slot itself: "session.message.footer ... Rendered beneath each assistant
+// turn in the session timeline" (crates/opencode-plugin-spec/docs/api.md:1031),
+// and the host mounts it only under assistant messages - turn_footer_info in
+// session-view/src/timeline/tail.rs returns None unless the message is
+// Message::Assistant, and uses the first assistant message id of the turn so
+// `messageId` stays stable across steps. User prompts get no footer by host law.
+
+const plugin = require("@opencode/plugin")
+const ui = require("@opencode/ui")
+const core = require("./stamp-core")
+const network = require("./clock")
+
+// Ascending order among contributions on this slot; no first-party plugin uses
+// this slot, so any positive number leaves room on both sides.
+const SLOT_ORDER = 100
+
+module.exports = plugin.defineWindow((ctx) => {
+  const options = ctx.options || {}
+
+  const rawFormat = typeof options.format === "string" ? options.format.trim() : ""
+  const pattern = Object.prototype.hasOwnProperty.call(core.PRESETS, rawFormat)
+    ? core.PRESETS[rawFormat]
+    : rawFormat || core.PRESETS.compact
+  let read = core.partsReader(options.timezone === undefined ? "local" : options.timezone)
+  if (!read) {
+    console.error("[timeline-timestamps] invalid timezone:", options.timezone, "- using local")
+    read = core.partsReader("local")
+  }
+
+  // A service this half cannot live without is logged once, at setup, never per
+  // render. Without Timeline nothing is resolvable, so every settled footer
+  // shows the loud marker - a visible absence, not a plausible guess.
+  let Timeline = null
+  try {
+    Timeline = ctx.GetService("Timeline")
+  } catch (error) {
+    console.error("[timeline-timestamps] Timeline service unavailable:", error)
+  }
+  let Http = null
+  try {
+    Http = ctx.GetService("Http")
+  } catch (error) {
+    console.error("[timeline-timestamps] Http service unavailable:", error)
+  }
+
+  // HttpRequest.timeout is seconds (opencode.d.ts:6328); the response carries
+  // `text` as a string. FetchAsync refuses when the `network` capability is not
+  // declared, and clock.js logs that refusal once with the exact manifest fix.
+  const request = (url) =>
+    Http && Http.FetchAsync
+      ? Http.FetchAsync({ url, timeout: 5 })
+      : Promise.reject(new Error("Http service unavailable"))
+
+  let footer = null
+  const clock = network.createClock(options, request, () => Date.now(), undefined, () => {
+    // The offset moved. The host memoizes settled footers, so the only way a
+    // stamp there can change is to be asked again: Contribution.Refresh()
+    // "Asks the host to call the contribution's `show`, `list` or `render`
+    // again" (opencode.d.ts:401).
+    if (footer) footer.Refresh()
+  })
+  clock.start()
+
+  const turnMs = (sessionId, messageId) => {
+    if (!Timeline || typeof messageId !== "string" || !messageId) return 0
+    try {
+      const turns = Timeline.Turns(sessionId) || []
+      for (const turn of turns) {
+        if (turn && turn.messageId === messageId) return Number(turn.timestamp) || 0
+      }
+      return 0
+    } catch (error) {
+      console.error("[timeline-timestamps] Timeline.Turns failed:", error)
+      return 0
+    }
+  }
+
+  const render = (view, props) => {
+    const decided = core.decideStamp({
+      turnMs: turnMs(props.sessionId, props.messageId),
+      completed: props.completed,
+      offset: clock.offset(),
+    })
+    // One memo, one key, version = the whole reason the text is what it is.
+    return view.Memo("stamp", decided.kind + "|" + decided.version, () => {
+      if (decided.kind === "blank") return null
+      const text = decided.kind === "stamp" ? core.formatWith(pattern, read, decided.ms) : undefined
+      const missing = text === undefined
+      // "text-weaker // Tertiary text: hints, placeholders and timestamps." and
+      // "status-warning // Needs attention." - both verbatim SemanticToken entries
+      // (opencode.d.ts:23 and :42). A literal hex would not follow the theme.
+      return ui.row({ w: "full", justify: "end" }, [
+        ui.text(missing ? core.MISSING : text, {
+          color: missing ? "status-warning" : "text-weaker",
+          size: 11,
+          mono: true,
+          tabular: true,
+          noWrap: true,
+        }),
+      ])
+    })
+  }
+
+  footer = ctx.AddSlot({ id: "assistant-timestamp", at: "session.message.footer", order: SLOT_ORDER, render })
+
+  // A pending timer outliving the half would resync a dead clock.
+  ctx.Disposing.Connect(() => clock.stop())
+})

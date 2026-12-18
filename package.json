@@ -1,8 +1,8 @@
 {
   "name": "timeline-timestamps",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Wall-clock stamps beside OpenCode Desktop timeline messages. Display-only: the model never sees them.",
+  "description": "Wall-clock stamps under OpenCode Desktop assistant turns. Display-only: the model never sees them.",
   "license": "MIT"
 }
