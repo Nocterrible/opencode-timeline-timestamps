@@ -4,12 +4,17 @@
 //
 // Contract 1.21 (OpenCode Desktop 1.1.1 / CLI 2.6.3). Every host call below is
 // quoted from @opencode/plugin@2.6.3 gui-experimental/opencode.d.ts or from the
-// first-party plugins at ref v2.6.3:
+// first-party plugins at ref v2.6.3 (repo paths under packages/desktop/plugins/).
+// CITATION CONVENTION (DOC-6): a bare `:NNNN` points at the DECLARATION line, not
+// at the doc comment sitting above it. Prose quoted from a declaration's comment
+// therefore sits one line earlier - View.Memo is :431 and the "unchanged frame"
+// sentence is :430; Contribution.Refresh is :403 and its sentence is :402. The
+// number follows the symbol we call; the sentence is quoted where it matters.
 //   const plugin = require("@opencode/plugin")   // opencode.d.ts:11616 PluginLibrary
 //   module.exports = plugin.defineWindow((ctx) => {...})  // :11620, house style:
 //       packages/desktop/plugins/usage/init.js:17 (same line, same shape)
-//   const ui = require("@opencode/ui")           // :11621-ish require decl at :11798;
-//       first-party debug/init.js:8 does exactly this (ui is required, not global)
+//   const ui = require("@opencode/ui")           // require decl :11798;
+//       packages/desktop/plugins/debug/init.js:8 does exactly this (ui is required, not global)
 //   ctx.options                                  // :11123 readonly options, @since 1.20
 //   ctx.AddSlot({id, at, order, render})         // :11267 AddSlot(spec: SlotSpec): Contribution
 //   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10935)
@@ -28,8 +33,11 @@ const ui = require("@opencode/ui")
 const core = require("./stamp-core")
 const network = require("./clock")
 
-// Ascending order among contributions on this slot; no first-party plugin uses
-// this slot, so any positive number leaves room on both sides.
+// Ascending order among contributions on this slot. No first-party plugin uses
+// it: the only ctx.AddSlot in the shipped plugins is
+// packages/desktop/plugins/debug/init.js:281 (`at: "window.bottom"`, :283), and
+// packages/desktop/plugins/usage/init.js has none at all. Any positive number
+// therefore leaves room on both sides.
 const SLOT_ORDER = 100
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -162,10 +170,11 @@ module.exports = plugin.defineWindow((ctx) => {
   // already carries the timestamp, so the rebuild is automatic.
   // `Signal.Connect(callback): Connection` (interface Signal :367, :369) returns
   // a handle, so we keep it and call Connection.Disconnect() (:391, :395) in the
-  // teardown - we do NOT assume the host drops signal connections for us.
-  // api.md:114 documents automatic withdrawal only for `Add*` handles ("Every
-  // `Add*` method returns a handle the host withdraws with the plugin half"),
-  // which says nothing about Connect, so the Disconnect here is the guarantee.
+  // teardown. The host does end connections with the half - "Every event source is
+  // a signal with `.Connect`, `.Once`, and `.Wait`. Connections end with the half."
+  // (opencode.ai/docs/build/plugins/gui; api.md:114 withdraws Add* handles the same
+  // way) - so the explicit Disconnect is determinism, not rescue: it closes the
+  // window where a refresh could arrive at an already-withdrawn slot.
   // COST, accepted: one timeline change re-renders every footer of this slot.
   // Bounded because an unchanged memo is a no-op - "An unchanged frame costs no
   // script call" (:430). No timer, no polling.

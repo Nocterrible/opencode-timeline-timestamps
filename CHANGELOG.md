@@ -60,6 +60,50 @@ the bundle was deleted rather than adapted.
 - The clock exposes `offset()` instead of `stampMs()`; the stamp arithmetic moved
   into `decideStamp` so it can be tested as data.
 
+### Citation re-anchor (independent pass over this delta)
+Every upstream citation in the shipped files was re-checked against `v2.6.3` =
+`af61279cc079a90a911258eea4d20790a4ad2ac7`. Fifteen resolved verbatim and stayed as
+they were (`tail.rs:65-72`/`:354-358`, `api.md:1031`, `api.md:1822`, the d.ts
+spot-checks). Fixed:
+- **DOC-1** README cited a file that does not exist (`debug_init.js`). Real path
+  `packages/desktop/plugins/debug/init.js`: its only `ctx.AddSlot({` is at `:281`,
+  `at: "window.bottom",` at `:283`. `packages/desktop/plugins/usage/init.js`
+  (641 lines) contains no `AddSlot` at all, which the prose now states instead of
+  implying otherwise.
+- **DOC-2** dropped the `:11621-ish` hedge in `init.js` — `:11621` is `defineApp`'s
+  doc; the require declarations were already cited correctly at `:11797-11798`.
+- **DOC-3** supplied citations three asserted-as-fact claims lacked: the contract
+  rule at `api.md:13`; the footer cache at
+  `packages/desktop/apps/desktop/src/plugin_host/ui/slots.rs:117-121`
+  (`message_footer_version`, "`0` when no plugin registers that slot (so finished
+  timeline footers stay cached)") — the load-bearing source for F1's failure mode,
+  previously cited nowhere; the global-config instruction, quoted from
+  opencode.ai/docs/build/plugins/gui; and the removal this whole port rests on:
+  `packages/gui-plugins/README.md` exists at `v2.5.1` (68,808 B) and is **404 at
+  `v2.6.0` and at `af61279…`**, next to the docs' own warning that the app "no
+  longer loads GUI plugins built with the earlier `@opencode/plugin/gui` SDK … The
+  server ignores that bundle and logs a warning".
+- **DOC-4** downgraded "a 2.x host will not run this" to labelled inference — no
+  refusal path is documented or present in the binary's strings.
+- **DOC-5** replaced "restart; hot reload unproven" with what is documented
+  (`writing-a-plugin.md:217`: Reload, `--plugin-hot`, Settings > Extensions >
+  Plugins), kept restart as the fallback, added the SHA-256 trust-prompt caveat
+  (`:216`), and documented `GET /api/plugin/gui?id=<id>` and
+  `POST /api/location/reload` with their provenance stated honestly: the route
+  strings are in the shipped 1.1.1 binary, the response shape is the measurement
+  leg's observation and is labelled as such.
+- **DOC-6** stated the citation convention once, at the top of `init.js`: `:NNNN`
+  points at the declaration line, so quoted prose may sit one line earlier
+  (`View.Memo` :431 / "unchanged frame" :430; `Refresh` :403 / its sentence :402).
+- **DOC-7** moved the assistant-turns-only limitation to the top of the README —
+  where a reader decides whether to install — keeping the deep, quoted version in
+  LIMITATIONS and adding the `menu` clarification.
+- **DOC-8** added the version mapping: Desktop 2.4.x → plugin 0.1.x (DOM
+  mechanism, stamps on user *and* assistant rows, preserved at tag `v0.1.0` = the
+  pre-port commit `c35ada8`); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
+  assistant turns only). Framed as a host-surface fact, not a regression, and with
+  no upgrade path promised.
+
 ### Gate fixes (foreign-eyes review of this port, same day)
 - **F1, behavioural — a late timestamp now replaces the marker.** A footer that
   settled before the timeline carried its timestamp kept `[time unavailable]`
