@@ -23,10 +23,15 @@
 
 const MISSING = "[time unavailable]"
 
+// Presets carry no brackets since 0.2.2: the brackets existed to visually fence a
+// bare, unlabeled stamp, and init now prefixes the fixed word "reply ", so they are
+// noise. Nothing is lost - brackets are literal characters in the token grammar, so
+// "format": "[MM-DD h:mm A]" reproduces 0.2.1 byte for byte, and the suite asserts
+// that rather than arguing it.
 const PRESETS = {
-  compact: "[MM-DD h:mm A]",
-  "time-only": "[h:mm A]",
-  iso: "[YYYY-MM-DD HH:mm:ss]",
+  compact: "MM-DD h:mm A",
+  "time-only": "h:mm A",
+  iso: "YYYY-MM-DD HH:mm:ss",
 }
 const TOKEN = /YYYY|MM|DD|HH|hh|h|mm|ss|A/g
 

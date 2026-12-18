@@ -51,6 +51,16 @@ const network = require("./clock")
 // therefore leaves room on both sides.
 const SLOT_ORDER = 100
 
+// The attribution prefix, owner's wording. A fixed literal, deliberately NOT an
+// option: a configurable label buys a second surface (docs, validation, locale) that
+// nobody asked for, and one string is what the misreading needs. It is a DISPLAY
+// choice, not a claim about the data: TurnSummary.timestamp is documented only as
+// "Epoch timestamp in milliseconds, or 0 when unknown" (opencode.d.ts:9053) with
+// `completed` as a separate field, so whether that number is the turn's start or its
+// end is NOT documented and is not asserted anywhere in this repo. See the render
+// comment and README LIMITATIONS.
+const LABEL = "assistant turn end: "
+
 module.exports = plugin.defineWindow((ctx) => {
   // Options are read ONCE, here, at setup. A change to this plugin's `options` in
   // opencode.json does reach the app's own server promptly, but the WINDOW half
@@ -295,15 +305,38 @@ module.exports = plugin.defineWindow((ctx) => {
       // Lengths are logical points scaled by the host (UiSize, opencode.d.ts:354-
       // 355; api.md:1862), so we emit no padding at all - nothing drifts at 100%
       // or 150% display scale, and alignment is never bought with compensation.
+      // The label is the attribution fix. An unlabeled time on the line above a
+      // right-aligned user bubble is read as the reader's own message - the owner's
+      // words: "which makes them appear to be tied to my bubble rather than the turn
+      // above." One fixed literal prefix, NOT an option: a configurable label is a
+      // second surface to document, validate and get wrong.
+      // SEMANTIC HONESTY: the words "turn end" are the owner's display choice. They
+      // are NOT a claim that this number is when the turn completed - upstream
+      // documents TurnSummary.timestamp only as "Epoch timestamp in milliseconds, or 0
+      // when unknown" (opencode.d.ts:9053) and keeps `completed` as a separate field,
+      // so start-vs-end is undocumented. Do not write "completion time" in docs on the
+      // strength of this label, and do not "fix" the label by changing the data path.
+      // Failure paths are deliberately NOT labelled: [time unavailable] and the
+      // unsupported-zone marker are already self-describing and loud, and
+      // "assistant turn end: [time unavailable]" would attribute a time to a turn that
+      // produced none.
+      // noWrap + truncate (UiTextProps:1419-1420, "Ends with an ellipsis when it does
+      // not fit"; api.md:2214): the label is longer than the timestamp, so at narrow
+      // widths the stamp clips instead of wrapping to a second line. Deliberate: we
+      // emit no width, maxW or padding, and cannot disturb the host meta row anyway -
+      // our node lives in col().key("plugin-message-footer"), a SIBLING of the lane
+      // holding that row, whose height is computed before plugin content exists
+      // (tail.rs:132-135, lane_h :348 applied :351).
       // "text-weaker // Tertiary text: hints, placeholders and timestamps." and
       // "status-warning // Needs attention." - verbatim SemanticToken entries
       // (opencode.d.ts:23 and :42). A literal hex would not follow the theme.
-      return ui.text(missing ? core.MISSING : text, {
+      return ui.text(missing ? core.MISSING : LABEL + text, {
         color: missing ? "status-warning" : "text-weaker",
         size: 11,
         mono: true,
         tabular: true,
         noWrap: true,
+        truncate: true,
       })
     })
   }
