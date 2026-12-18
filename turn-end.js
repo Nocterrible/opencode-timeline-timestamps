@@ -152,20 +152,78 @@ function turnEndFrom(rows, anchorId) {
   return { kind: "end", ms: maxCompleted, walked, bounded }
 }
 
-function firstPagePath(sid) {
+// Zero-global percent encoding (gate F1): the global `encodeURIComponent` is
+// NOT used anywhere in this half. Psychoscript builtins are unproven from a
+// plugin file - the same bar this file refuses Map/Set on - and a
+// ReferenceError escaping render permanently kills that message's footer until
+// plugin reload (README:129); the node legs prove the logic, not the global's
+// existence. Where the host offers Server.EncodeUri - "Percent-encodes text
+// for a path or query" (opencode.d.ts:9865-9866) - init.js prefers it and
+// injects it below; this function is the documented-absent fallback. It is
+// TOTAL and never throws:
+//   - unreserved set [A-Za-z0-9\-_.!~*'()] passes through byte-identical
+//     (same charset encodeURIComponent leaves alone);
+//   - everything else becomes its UTF-8 bytes in %XX, via explicit bit
+//     arithmetic - no unescape/escape/Buffer/TextEncoder/fromCodePoint, no
+//     global assumed at all. A lone surrogate encodes CESU-8-style as three
+//     bytes where the JS global would throw URIError: total beats exact for
+//     values no real session id or opaque cursor ever holds (both observed
+//     forms are ASCII);
+//   - non-string input yields "" - a throw here would be the very bug.
+const HEX = "0123456789ABCDEF"
+
+function percentByte(byte) {
+  return "%" + HEX.charAt((byte >> 4) & 15) + HEX.charAt(byte & 15)
+}
+
+function safeCode(code) {
+  return (
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) ||
+    code === 45 || code === 95 || code === 46 || code === 33 || code === 126 || code === 39 || code === 42 || code === 40 || code === 41
+  )
+}
+
+function percentEncode(text) {
+  if (typeof text !== "string") return ""
+  let out = ""
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (safeCode(code)) {
+      out += text.charAt(i)
+    } else if (code < 0x80) {
+      out += percentByte(code)
+    } else if (code < 0x800) {
+      out += percentByte(0xc0 | (code >> 6)) + percentByte(0x80 | (code & 0x3f))
+    } else {
+      out +=
+        percentByte(0xe0 | (code >> 12)) +
+        percentByte(0x80 | ((code >> 6) & 0x3f)) +
+        percentByte(0x80 | (code & 0x3f))
+    }
+  }
+  return out
+}
+
+function encoderFor(encode) {
+  // init.js injects the host-preferring encoder (Server.EncodeUri first, this
+  // file's percentEncode as fallback); with no injection, the pure local one
+  // is used. A throwing host encoder is init's problem to catch - the CALL
+  // SITES wrap these builders so no throw from path building escapes render.
+  return typeof encode === "function" ? encode : percentEncode
+}
+
+function firstPagePath(sid, encode) {
   // limit AND order, always: the spec states neither default, so both are sent
   // explicitly. order=desc puts the newest turn rows on page 1, which is what
   // makes "anchor found => verdict final" true in init.js.
-  return "/api/session/" + encodeURIComponent(String(sid)) + "/message?limit=" + PAGE_LIMIT + "&order=desc"
+  return "/api/session/" + encoderFor(encode)(sid) + "/message?limit=" + PAGE_LIMIT + "&order=desc"
 }
 
-function nextPagePath(sid, cursor) {
+function nextPagePath(sid, cursor, encode) {
   // The same path with &cursor= and NO order - the openapi is verbatim: "Do
   // not combine with order". The cursor is opaque, so it is encoded verbatim.
-  return (
-    "/api/session/" + encodeURIComponent(String(sid)) + "/message?limit=" + PAGE_LIMIT +
-    "&cursor=" + encodeURIComponent(String(cursor))
-  )
+  const enc = encoderFor(encode)
+  return "/api/session/" + enc(sid) + "/message?limit=" + PAGE_LIMIT + "&cursor=" + enc(cursor)
 }
 
 // createWalk() accumulates pages across renders IDEMPOTENTLY. The same cached
@@ -240,6 +298,7 @@ module.exports = {
   MAX_ROWS,
   MAX_WALK_ROWS,
   turnEndFrom,
+  percentEncode,
   firstPagePath,
   nextPagePath,
   createWalk,

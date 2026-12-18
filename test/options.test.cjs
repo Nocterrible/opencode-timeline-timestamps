@@ -12,7 +12,7 @@
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
 // 16i-16m/18 are the 0.2.1 timezone fix; 19 is the 0.2.2 alignment sweep; 20 is the
 // 0.2.2 attribution label; 21 is the 0.2.3 turn-end rule.
-// SIZE - 1342 lines: more than double the fleet's 450 target and past the ~900
+// SIZE - 1456 lines: more than double the fleet's 450 target and past the ~900
 // split threshold, so this is the required justification, not a silent number. It
 // grew by section 21 (0.2.3's graded rule legs, +367 lines) and the same reasoning
 // that keeps sections 1-20 in one file keeps 21 here - see the sentence below. It
@@ -23,7 +23,7 @@
 // at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10,
 // static sweep 18, host legs 11-17 and 19-20; split against a pinned count and assert
 // the pinned number, not merely that the run is green.
-// Pinned count: 4331. If you add or remove an assertion, change this number in the
+// Pinned count: 4356. If you add or remove an assertion, change this number in the
 // same commit - the header and the printed PASS must agree.
 const fs = require("fs")
 const path = require("path")
@@ -1327,6 +1327,120 @@ async function run() {
   })
   assert(repeatRun.result[0] === true && repeatRun.result[1] === "unknown|no-progress", "no-progress 2: a cursor naming a page already read -> unknown/no-progress in the SAME render that stored it")
   assert(repeatRun.result[2] === 1, "no-progress 2: the repeated token is never requested - exactly one read was issued")
+
+  // 21.13 ZERO-GLOBAL ENCODER (gate F1): `encodeURIComponent` appears nowhere
+  // in the shipped half - Psychoscript builtins are unproven from a plugin
+  // file (the same bar as Map/Set), and a ReferenceError escaping render would
+  // permanently kill that message's footer (README:129). percentEncode is the
+  // total fallback; the host's documented Server.EncodeUri ("Percent-encodes
+  // text for a path or query", opencode.d.ts:9865-9866) is preferred when
+  // present. These unit legs pin byte-correctness without any global.
+  assert(turnEnd.percentEncode("aZ09-_.!~*'()") === "aZ09-_.!~*'()", "enc 1: the unreserved charset passes through byte-identical")
+  assert(turnEnd.percentEncode("ses_1") === "ses_1", "enc 2: real session ids are unchanged")
+  assert(
+    turnEnd.percentEncode("a b") === "a%20b" && turnEnd.percentEncode("a/b") === "a%2Fb" &&
+      turnEnd.percentEncode("a%b") === "a%25b" && turnEnd.percentEncode("a&b") === "a%26b",
+    "enc 3: space, slash, percent and ampersand encode byte-correct (%20 %2F %25 %26)",
+  )
+  assert(turnEnd.percentEncode("é") === "%C3%A9", "enc 4: é becomes its two UTF-8 bytes via explicit bit arithmetic - no global touched")
+  assert(
+    turnEnd.percentEncode("") === "" && turnEnd.percentEncode(42) === "" && turnEnd.percentEncode(null) === "" && turnEnd.percentEncode(undefined) === "",
+    "enc 5: empty string and every non-string yield '' - total function, never a throw",
+  )
+  const longId = "ses_" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  assert(turnEnd.percentEncode(longId) === longId, "enc 6: a long id passes the safe set intact")
+  assert(turnEnd.firstPagePath("a b/c") === "/api/session/a%20b%2Fc/message?limit=200&order=desc", "enc 7: builders default to the pure encoder when none is injected")
+  assert(
+    turnEnd.firstPagePath("s", (t) => "E(" + t + ")") === "/api/session/E(s)/message?limit=200&order=desc" &&
+      turnEnd.nextPagePath("s", "c1", (t) => "E(" + t + ")") === "/api/session/E(s)/message?limit=200&cursor=E(c1)",
+    "enc 8: an injected encoder is used verbatim for both the sid and the cursor",
+  )
+  // Host legs: EncodeUri preferred; a THROWING EncodeUri falls back and says
+  // so once; a LYING (non-string) EncodeUri is discarded silently; and under
+  // every shape render returns a node or null - never an exception.
+  const encAsked = []
+  const encHost = makeHost({ Server: { EncodeUri: (t) => "HOST[" + t + "]", Resource: (path) => { encAsked.push(path); return endPage() } } })
+  const encRun = await quiet(async () => {
+    initModule.__setup(Object.assign(encHost, { options: { timezone: "+00:00" } }))
+    return stampOf(encHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(encRun.result === "assistant turn end: 12-17 9:40 AM" && encAsked.length === 1 && encAsked[0].includes("/api/session/HOST[ses_1]/message"), "enc 9: the host's documented Server.EncodeUri is the encoder that actually runs when present")
+  assert(encRun.lines.filter((line) => line.includes("EncodeUri")).length === 0, "enc 10: the healthy EncodeUri path says nothing")
+  const encBoomHost = makeHost({ Server: { EncodeUri: () => { throw new Error("encode exploded") }, Resource: () => endPage() } })
+  const encBoomRun = await quiet(async () => {
+    initModule.__setup(Object.assign(encBoomHost, { options: { timezone: "+00:00" } }))
+    return [
+      stampOf(encBoomHost.slots[0].render(memoize(), PROPS)).content,
+      stampOf(encBoomHost.slots[0].render(memoize(), PROPS)).content,
+    ]
+  })
+  assert(encBoomRun.result[0] === "assistant turn end: 12-17 9:40 AM" && encBoomRun.result[1] === "assistant turn end: 12-17 9:40 AM", "enc 11: a throwing EncodeUri falls back to the pure encoder - the footer stamps and render never threw")
+  assert(encBoomRun.lines.filter((line) => line.includes("encode exploded")).length === 1, "enc 12: the EncodeUri throw is named once, not per render")
+  const encLiarHost = makeHost({ Server: { EncodeUri: () => 42, Resource: () => endPage() } })
+  const encLiarRun = await quiet(async () => {
+    initModule.__setup(Object.assign(encLiarHost, { options: { timezone: "+00:00" } }))
+    return stampOf(encLiarHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(encLiarRun.result === "assistant turn end: 12-17 9:40 AM", "enc 13: a non-string EncodeUri answer is discarded silently - the pure encoder produced the path")
+
+  // 21.14 (F5): Server absent (GetService throws): blank footer, the cause
+  // named exactly once across renders, no-server verdict cached so the second
+  // render issues no further attempts, and render still never throws.
+  const noServerHost = makeHost({ Server: null })
+  const noServerRun = await quiet(async () => {
+    initModule.__setup(Object.assign(noServerHost, { options: { timezone: "+00:00" } }))
+    const view1 = memoize()
+    const first = noServerHost.slots[0].render(view1, PROPS)
+    const view2 = memoize()
+    const second = noServerHost.slots[0].render(view2, PROPS)
+    return [first, second, view1.calls[0].version, view2.calls[0].version]
+  })
+  assert(noServerRun.result[0] === null && noServerRun.result[1] === null, "F5: Server absent -> renders nothing, render never throws")
+  assert(noServerRun.lines.filter((line) => line.includes("Server service unavailable")).length === 1, "F5: the missing Server is named once across renders - and no read ever happened, because there is no service to read through")
+  assert(noServerRun.result[2] === "unknown|no-server" && noServerRun.result[3] === "unknown|no-server", "F5: the memo version names no-server, and the verdict is cached - the second render re-attempts nothing")
+
+  // 21.15 (gate NOT-COVERED): the no-message branch - absent, empty-string and
+  // non-string messageId all render nothing, issue no read, and the cause
+  // speaks at most once per half (three shapes, one line).
+  let msglessReads = 0
+  const msglessHost = makeHost({ Server: { Resource: () => { msglessReads += 1; return endPage() } } })
+  const msglessRun = await quiet(async () => {
+    initModule.__setup(Object.assign(msglessHost, { options: { timezone: "+00:00" } }))
+    const views = []
+    const nodes = [undefined, "", 42].map((mid) => {
+      const view = memoize()
+      views.push(view)
+      return msglessHost.slots[0].render(view, { sessionId: "ses_1", messageId: mid, completed: true })
+    })
+    return nodes.map((node, i) => (node === null ? views[i].calls[0].version : "NODE")).join(",")
+  })
+  assert(msglessRun.result === "no-message,no-message,no-message", "no-anchor: absent, '' and non-string messageId all render nothing under the no-message version")
+  assert(msglessReads === 0, "no-anchor: no end read is issued without an anchor to search for")
+  assert(msglessRun.lines.filter((line) => line.includes("without a messageId")).length === 1, "no-anchor: the cause is logged at most once per half - three renders, one line")
+  // 21.16 (gate NOT-COVERED): Sessions absent. With NO sessionId the fallback
+  // fails visibly (one Sessions line, one both-absent line, zero reads); with
+  // a sessionId supplied, the missing service must change NOTHING - which is
+  // what proves the acquisition is genuinely lazy and an Sessions-less host is
+  // not penalised for a prop it did supply.
+  let sessReads = 0
+  const sesslessHost = makeHost({ Sessions: null, Server: { Resource: () => { sessReads += 1; return endPage() } } })
+  const sesslessRun = await quiet(async () => {
+    initModule.__setup(Object.assign(sesslessHost, { options: { timezone: "+00:00" } }))
+    const first = sesslessHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })
+    const second = sesslessHost.slots[0].render(memoize(), { messageId: "msg_a1", completed: true })
+    return [first, second]
+  })
+  assert(sesslessRun.result[0] === null && sesslessRun.result[1] === null, "sessless: Sessions absent AND no sessionId -> renders nothing")
+  assert(sesslessRun.lines.filter((line) => line.includes("Sessions service unavailable")).length === 1, "sessless: the missing Sessions is named exactly once across renders")
+  assert(sesslessRun.lines.filter((line) => line.includes("no sessionId in slot props and no routed session")).length === 1, "sessless: the both-absent cause still speaks once")
+  assert(sessReads === 0, "sessless: zero reads - without a session id there is no path to build")
+  const sessLazyHost = makeHost({ Sessions: null })
+  const sessLazyRun = await quiet(async () => {
+    initModule.__setup(Object.assign(sessLazyHost, { options: { timezone: "+00:00" } }))
+    return stampOf(sessLazyHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(sessLazyRun.result === "assistant turn end: 12-17 9:40 AM", "sessless: with props.sessionId present, a missing Sessions changes NOTHING - the footer stamps")
+  assert(sessLazyRun.lines.filter((line) => line.includes("Sessions")).length === 0, "sessless: lazy proved - no Sessions acquisition was even attempted when the prop was supplied")
 }
 
 run()

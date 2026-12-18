@@ -47,13 +47,14 @@ const core = require("./stamp-core")
 const network = require("./clock")
 const turnEnd = require("./turn-end")
 
-// SIZE (0.2.3): 648 lines - past the 450 target, under the 900 line where a split
-// or a justification becomes mandatory; this paragraph is the justification. The
+// SIZE (0.2.3): 715 lines after the gate's F1 fix - past the 450 target, under
+// the 900 line where a split or a justification becomes mandatory; this
+// paragraph is the justification. The
 // growth is one seam deep - lazy Server/Sessions acquisition, the verdict cache,
 // and the advanceWalk observer - and all three close over ctx and the once-per-
 // cause log flags, so extracting them into a sibling would trade the number for
 // indirection without moving a single testable line (the testable half, the rule,
-// already lives pure in turn-end.js, imports NOTHING, and is 246 lines). Split
+// already lives pure in turn-end.js, imports NOTHING, and is 305 lines). Split
 // this file when it next grows, at exactly those three seams.
 // Ascending order among contributions on this slot. No first-party plugin uses
 // it: the only ctx.AddSlot in the shipped plugins is
@@ -242,7 +243,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // message it did not ask for (the reason the Http block above exists).
   let Server = null
   let serverFailed = false
-  const endResource = (path) => {
+  const acquireServer = () => {
     if (!Server) {
       try {
         Server = ctx.GetService("Server")
@@ -261,7 +262,37 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       return null
     }
-    return Server.Resource(path, 0)
+    return Server
+  }
+  const endResource = (path) => {
+    const service = acquireServer()
+    return service ? service.Resource(path, 0) : null
+  }
+  // Path building must not depend on an unproven global (gate F1): where the
+  // host offers Server.EncodeUri - "Percent-encodes text for a path or query"
+  // (opencode.d.ts:9865-9866) - it is the documented primitive and runs; when
+  // it is absent, THROWS, or answers a non-string, turn-end.js's pure,
+  // zero-global percentEncode takes over. acquireServer() is reached only from
+  // settled-footer renders, so F4's law stands: an install that never settles
+  // a footer never acquires Server at all. Neither branch may throw - and the
+  // two CALL SITES (entry path, next-page path) are additionally wrapped, so
+  // even a pathological failure cannot let an exception escape render and
+  // permanently kill that message's footer (README:129).
+  let encodeLogged = false
+  const pathEncode = (text) => {
+    try {
+      const service = acquireServer()
+      if (service && typeof service.EncodeUri === "function") {
+        const encoded = service.EncodeUri(String(text))
+        if (typeof encoded === "string") return encoded
+      }
+    } catch (error) {
+      if (!encodeLogged) {
+        encodeLogged = true
+        console.error("[timeline-timestamps] Server.EncodeUri threw; using the plugin's own zero-global encoder:", error)
+      }
+    }
+    return turnEnd.percentEncode(text)
   }
   // Server.IsLive() is "The window works with a live server rather than an
   // offline fixture" (opencode.d.ts:9875) - DIAGNOSTIC ONLY, never a gate: no
@@ -335,11 +366,13 @@ module.exports = plugin.defineWindow((ctx) => {
   // unavailable (in endResource), the host's own Resource error string, a
   // throwing Resource, an unreadable payload, a capped walk.
   let noSessionLogged = false
+  let noMessageLogged = false
   let endErrorLogged = false
   let threwLogged = false
   let payloadLogged = false
   let capLogged = false
   let progressLogged = false
+  let pathErrLogged = false
 
   const cacheVerdict = (key, entry) => {
     if (!Object.prototype.hasOwnProperty.call(verdicts, key)) verdictKeys.push(key)
@@ -458,7 +491,15 @@ module.exports = plugin.defineWindow((ctx) => {
       return finishWalk(entry, { kind: "unknown", reason: "no-progress" })
     }
     entry.token = cursor
-    entry.path = turnEnd.nextPagePath(entry.sid, cursor)
+    try {
+      entry.path = turnEnd.nextPagePath(entry.sid, cursor, pathEncode)
+    } catch (error) {
+      if (!pathErrLogged) {
+        pathErrLogged = true
+        console.error("[timeline-timestamps] turn-end path building threw; turn-end stamps render blank:", error)
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "path-error" })
+    }
     return entry
   }
 
@@ -474,8 +515,16 @@ module.exports = plugin.defineWindow((ctx) => {
     // 1. Streaming: draw nothing (0.2.2's live branch already drew nothing, and
     //    a streaming turn has no completed times to read anyway).
     if (props.completed !== true) return view.Memo("stamp", "live", () => null)
-    // 2. No anchor, no turn to locate.
-    if (typeof props.messageId !== "string" || !props.messageId) return view.Memo("stamp", "no-message", () => null)
+    // 2. No anchor, no turn to locate. A slot spec that mounts footers without
+    // a messageId is a host contract break, and a silently-blank timeline is
+    // not triageable - so the cause speaks once per half, like the others.
+    if (typeof props.messageId !== "string" || !props.messageId) {
+      if (!noMessageLogged) {
+        noMessageLogged = true
+        console.error("[timeline-timestamps] turn footer rendered without a messageId to anchor the turn; footers render blank (the console line is the only signal - see README failure modes)")
+      }
+      return view.Memo("stamp", "no-message", () => null)
+    }
     // 3. Session id: the slot prop when present, else the routed session; both
     //    are optional (SlotProps :7810-7901, Routed :9822-9823) and their joint
     //    absence renders nothing, naming the cause ONCE.
@@ -493,19 +542,38 @@ module.exports = plugin.defineWindow((ctx) => {
     //    a loading page simply renders nothing until that redraw.
     const key = sid + "|" + props.messageId
     let entry = Object.prototype.hasOwnProperty.call(verdicts, key) ? verdicts[key] : null
+    let firstPath = ""
     if (!entry) {
-      entry = cacheVerdict(key, {
-        done: false,
-        walk: turnEnd.createWalk(),
-        sid,
-        anchorId: props.messageId,
-        token: "first",
-        // The version argument passed to Server.Resource is the constant 0 (see
-        // endResource): the rows of a settled turn do not change, so "cached
-        // until `version` changes" is exactly the per-turn-once read we want.
-        path: turnEnd.firstPagePath(sid),
-        generation: 0,
-      })
+      try {
+        firstPath = turnEnd.firstPagePath(sid, pathEncode)
+      } catch (error) {
+        // Defensive beyond pathEncode's own totality: a path-build throw must
+        // degrade this footer, never escape render (README:129).
+        if (!pathErrLogged) {
+          pathErrLogged = true
+          console.error("[timeline-timestamps] turn-end path building threw; turn-end stamps render blank:", error)
+        }
+        firstPath = ""
+      }
+      if (firstPath === "") {
+        entry = cacheVerdict(key, finishWalk(
+          { done: false, walk: null, sid, anchorId: props.messageId, token: "first", path: "", generation: 0 },
+          { kind: "unknown", reason: "path-error" },
+        ))
+      } else {
+        entry = cacheVerdict(key, {
+          done: false,
+          walk: turnEnd.createWalk(),
+          sid,
+          anchorId: props.messageId,
+          token: "first",
+          // The version argument passed to Server.Resource is the constant 0 (see
+          // endResource): the rows of a settled turn do not change, so "cached
+          // until `version` changes" is exactly the per-turn-once read we want.
+          path: firstPath,
+          generation: 0,
+        })
+      }
     }
     if (!entry.done) entry = advanceWalk(entry)
     if (!entry.done) return view.Memo("stamp", "pending", () => null)
