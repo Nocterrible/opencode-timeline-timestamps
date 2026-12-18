@@ -75,7 +75,7 @@ function offsetToText(seconds) {
 // `spec === undefined` means "the caller engages no zone system" and shifts by 0;
 // only the pure tests take that path - init.js always passes a timezone string.
 function resolveZone(spec, instantMs, zoneAt) {
-  if (spec === undefined || spec === null) return { kind: "zone", offsetSec: 0, label: "unspecified" }
+  if (spec === undefined) return { kind: "zone", offsetSec: 0, label: "unspecified" }
   if (typeof spec !== "string") return { kind: "unsupported", spec: String(spec), reason: "the option is not a string" }
   const name = spec.trim()
   if (name === "") return { kind: "unsupported", spec: name, reason: "the option is empty" }
