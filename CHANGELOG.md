@@ -55,7 +55,9 @@ shape for the loud `[time unavailable]` marker. The host wraps plugin footer con
 in `col().key("plugin-message-footer").w_full()`
 (`packages/desktop/crates/session-view/src/timeline/tail.rs:132-135` at `v2.6.3`),
 whose cross-axis default is `start`, so the text lands flush left on its own line
-immediately under the turn's meta row (`tail/settled.rs:107` `row().key("meta")`).
+immediately under the turn's meta row (`tail/settled.rs:107-108`, where `:107` is the
+`meta_row` declaration and `:108` is `row().key("meta")`). That landing is derived from
+the host's column layout, not yet pixel-verified on a running build.
 `text-weaker` is kept deliberately: its own d.ts line (`:23`) reads "Tertiary text:
 hints, placeholders and timestamps."
 
@@ -66,7 +68,8 @@ Our node is a **sibling** of the lane, appended by `wrap_tail`
 (`lane_h` at `tail.rs:348`, applied at `:351`). Own-line-under-meta is therefore the
 honest ceiling, not a half-measure — and the host's `mt(4.0)`/`gap(4.0)` on that
 column is its own "belongs to the block above" rhythm, with the next prompt separated
-by L-class space (`rhythm.rs:30-35`: `S=16`, `M=20`, `L=32`).
+by L-class space (`packages/desktop/crates/session-view/src/timeline/rhythm.rs:30,32,35`:
+`S=16`, `M=20`, `L=32`).
 
 ### Added — ALIGN-SAFE sweep
 A new suite leg walks the **rendered** node tree from the fake host for the stamp,

@@ -12,14 +12,14 @@
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
 // 16i-16m/18 are the 0.2.1 timezone fix; 19 is the 0.2.2 alignment sweep; 20 is the
 // 0.2.2 attribution label.
-// SIZE - 972 lines: more than double the fleet's 450 target and well past the ~900
+// SIZE - 973 lines: more than double the fleet's 450 target and well past the ~900
 // split threshold, so this is the required justification, not a silent number. It
 // stays one file because of the fleet's own trap, "green over an unnamed subset": the
 // runner is one command printing one PASS line and `n` is the assertion count, so a
 // split across modules makes a silently-unloaded file look like a smaller pass - and a
 // behaviour fix is the wrong moment to discover that. OWED DEBT, in its own change,
-// at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10
-// and 18-20, host legs 11-17; split against a pinned count and assert the SUM equals
+// at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10,
+// static sweep 18, host legs 11-17 and 19-20; split against a pinned count and assert
 // the pinned number, not merely that the run is green.
 // Pinned count: 4283. If you add or remove an assertion, change this number in the
 // same commit - the header and the printed PASS must agree.
