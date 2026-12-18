@@ -97,7 +97,21 @@ spot-checks). Fixed:
   (`View.Memo` :431 / "unchanged frame" :430; `Refresh` :403 / its sentence :402).
 - **DOC-7** moved the assistant-turns-only limitation to the top of the README —
   where a reader decides whether to install — keeping the deep, quoted version in
-  LIMITATIONS and adding the `menu` clarification.
+  LIMITATIONS and adding the `menu` clarification. Once the measurement leg
+  returned, that first-screen statement was upgraded from paraphrase to host source
+  read at `af61279…`: predicate `tail.rs:70-72`, mount `:354-355`, host-side doc
+  `plugin_host/ui/slots.rs:306`, the popup-only nature of `session.message.menu`
+  from `shell/menus/popup/context.rs:33` / `:49-50` / `:21`, the fact that user
+  messages do own that menu from `session-view/src/timeline/row_build.rs:118-122`,
+  and the closure argument from the 15-entry `SlotName` union at `opencode.d.ts:100`
+  (only two entries are message-scoped). The hedge is gone; the honest half stayed -
+  this is one ref's implementation, not an upstream promise.
+- Path corrections found while quoting the measurement leg's findings: the
+  plugin-host file is `packages/desktop/apps/desktop/src/...` (the shortened
+  `apps/desktop/...` prefix 404s), `SlotName` sits at `opencode.d.ts:100` in the npm
+  copy (the embedded DLL copy carries it at `:86`), and `clear_message_menu_snapshot`
+  is the declaration at `context.rs:50` with its doc sentence at `:49`. Per DOC-6,
+  citations point at declarations.
 - **DOC-8** added the version mapping: Desktop 2.4.x → plugin 0.1.x (DOM
   mechanism, stamps on user *and* assistant rows, preserved at tag `v0.1.0` = the
   pre-port commit `c35ada8`); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
