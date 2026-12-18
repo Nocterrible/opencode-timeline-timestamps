@@ -1,89 +1,97 @@
 # opencode-timeline-timestamps
 
-Wall-clock stamps beside every message in [OpenCode](https://opencode.ai) Desktop's chat timeline — so you can see *when* each turn actually happened.
+Small muted wall-clock stamps beneath each **assistant turn** in [OpenCode](https://opencode.ai) Desktop's timeline — so you can see *when* a turn actually happened without opening a menu.
 
-> **Status: unsupported, and knowingly outside the contract.** OpenCode's plugin guide reserves the timeline for core — `session.header` is the only timeline surface it exposes to plugins. This plugin deliberately works outside that surface: it injects global CSS and decorates the app's own DOM. It is not endorsed by upstream, it depends on internal `data-*` attributes, and any Desktop update may break it. See [LIMITATIONS](#limitations--read-before-relying-on-this) before relying on it.
+Works on the supported plugin surface: OpenCode Desktop 1.1.1 / CLI 2.6.3, **plugin contract 1.21**. The plugin is a folder with a `plugin.toml` manifest and zero-build CommonJS, and it contributes exactly one thing — the documented `session.message.footer` slot.
 
-![Default stamps: left-aligned above assistant/tool rows, right-aligned with the user bubble](docs/stamps.png)
+![Legacy 2.4.1 DOM build (superseded): stamps drawn beside every row type by patching the app's DOM. This is 0.1.0's look, not the 1.21 footer build, whose stamps sit right-aligned under assistant turns only.](docs/stamps.png)
 
-- **Display-only.** The stamp is a DOM decoration drawn in the window process from message metadata the app already has. No session hooks, no prompt or context mutation, no server-side text edits: the model can never receive these timestamps.
-- **Zero dependencies, no build step.** One hand-written CommonJS file plus an inert server half.
-- Options (`format`, `timezone`, `source`, …) live in `opencode.json` — no code editing needed. See [Options](#options).
-- User stamps right-align with the user's bubble (row type read from the timeline tag, expressed as one CSS rule keyed off `data-role`); assistant, thinking, and shell stamps sit left. No role text is ever rendered.
+- **Display-only.** One slot contribution, and it reads. No chat/permission/tool hooks are registered anywhere in this package, and `test/options.test.cjs` fails the build if any host mutation-hook identifier ever appears in the shipped files (`MODEL-BLIND: 0 hook identifiers`). The model can never receive these timestamps.
+- **Time source:** `Timeline.Turns()` — the timeline service's turn timestamp, epoch milliseconds (`0` when unknown). The plugin does not claim this datum is the same field the old DOM build read; it renders what the timeline reports, and renders the loud marker when the timeline reports nothing.
+- **Zero dependencies, no build step.** Four small files: `plugin.toml`, `init.js`, `stamp-core.js`, `clock.js`, plus an inert server half.
 
 ## Install
 
-### 1. Local directory (`file://`)
-
-Clone wherever you keep code, then point your **global** config (`~/.config/opencode/opencode.json` on Linux/macOS, `%USERPROFILE%\.config\opencode\opencode.json` on Windows — the Desktop app reads plugins from the global config, not a project one) at the checkout:
+Point your **global** config at the folder — `%USERPROFILE%\.config\opencode\opencode.json` on Windows, `~/.config/opencode/opencode.json` elsewhere:
 
 ```jsonc
 {
   "plugins": [
     {
-      "package": "file:///home/me/plugins/opencode-timeline-timestamps",
-      "options": { "format": "compact", "timezone": "local", "source": "system" }
+      "package": "file:///C:/Users/you/plugins/opencode-timeline-timestamps",
+      "options": { "format": "compact", "timezone": "local" }
     }
   ]
 }
 ```
 
-The bare string form `"file:///…/opencode-timeline-timestamps"` also works whenever you pass no `options`. On Windows the path form is `file:///C:/Users/you/…`; an absolute path **without spaces** is recommended.
+The entry has to be in the **global** config: Desktop loads a GUI half through its own server, so a project-local entry does not put the window half in front of the app. Absolute `file:///` paths without spaces are the least surprising on Windows.
 
-Saving the file is enough: the app watches the config and loads the plugin within seconds (verified on 2.4.1 — no restart). The sure sign it worked: `GET /api/plugin` on the app's own server lists it with `"features": {"server": true, "gui": true}`. **Note the `gui` half** — if it is missing, the app did not find the GUI bundle; see [Notes for maintainers](#notes-for-maintainers). Stamps then appear on every session window, and the plugin applies to every project/worktree the app shows.
+After installing, **restart Desktop** (or reload the plugin from Settings → Extensions). This package does not claim hot reload works for GUI halves — whether a running app picks up a GUI plugin without a restart is unproven, so don't read silence as failure.
 
-One trap: a directory placed under `~/.config/opencode/plugins/` is **auto-discovered** even without a config entry. If you then add a `file://` entry to the same plugin, the second copy fails with `Duplicate plugin ID`. Keep exactly one registration.
+`github:` specs are still a valid package spec (`{ "package": "github:Nocterrible/opencode-timeline-timestamps" }`); that install form was verified on the 2.4.1 build, and is unverified on 1.1.1. Whether the GUI half is discovered from an arbitrary `plugins[]` package path or only from certain roots is also unproven — the `file://` global entry above is the shape this plugin is developed and run with.
 
-### 2. Git package spec (auto-installed, no clone)
+### How to prove it loaded
 
-```jsonc
-{ "plugins": [{ "package": "github:Nocterrible/opencode-timeline-timestamps" }] }
+Ask the app's own server, with HTTP Basic (user `opencode`, password from the app's `service.json`):
+
+```
+GET http://127.0.0.1:28894/api/plugin
 ```
 
-VERIFIED on 2.4.1 with this repo while private: the entry installs as a package (server reports `source.type: "package"` pinned to the installed commit hash) and still shows `"features": {"server": true, "gui": true}` — the installed-package form works with this package's deliberate **no-`exports`** layout. Git credentials for a private repo come from your machine's existing git auth (e.g. `gh` CLI's credential helper); the app prompts for nothing. Caveats that survived the test: a bare repo spec stays pinned to the commit it installed — add `#main` (or a `semver:` range) to follow updates, which the app checks on startup and every 24 h. If some future app version reports `server: true` without `gui: true`, the export map is the first suspect — see the maintainer note.
+Today, with the pre-port tree, this repo's entry reads:
+
+```json
+{"id":"timeline-timestamps","source":{"type":"local","path":"C:\\Users\\vatig\\repos\\opencode-timeline-timestamps"},"features":{"server":true},"state":{"status":"active"}}
+```
+
+`features: {"server": true}` with no `gui` is the signature of the old build: the legacy `gui-experimental.cjs` was ignored silently, with no error surfaced. **Success for this port is the same call later reporting `"features": {"server": true, "gui": true}`.** `index.ts` is an intentionally empty server half, so `server: true` is expected to stay.
 
 ## Options
 
-Attach `options` to the plugin entry. Changing options reloads the plugin (documented; verified — new stamps render within seconds of saving).
+Set `options` on the plugin entry.
 
 | Option | Default | Values |
 | --- | --- | --- |
-| `format` | `"compact"` | Preset `"compact"` → `[11-25 9:40 AM]`, `"time-only"` → `[9:40 AM]`, `"iso"` → `[2026-11-25 09:40:12]`, or a **token pattern**. Tokens: `YYYY MM DD HH hh h mm ss A`; every other character is literal (so `"MM/DD HH:mm"` and `"A h:mm"` do what you'd write). |
-| `timezone` | `"local"` | The renderer's zone; `"UTC"`; a fixed offset `"+HH:MM"` / `"-HH:MM"` (one- or two-digit hours 0–14, minutes 00–59); or any IANA zone name (`"America/Denver"`, `"Asia/Kolkata"`, `"Europe/Berlin"`, …). An invalid name falls back to `local` and says so in the devtools console. |
-| `source` | `"system"` | `"system"` — stamp the message's `time.created`, which is the OpenCode **server's** clock. `"network"` — additionally calibrate against an HTTP time endpoint (see below). |
+| `format` | `"compact"` | Preset `"compact"` → `[12-17 9:40 AM]`, `"time-only"` → `[9:40 AM]`, `"iso"` → `[2026-12-17 09:40:12]`, or a **token pattern**. Tokens: `YYYY MM DD HH hh h mm ss A`; every other character is literal (so `"MM/DD HH:mm"` and `"A h:mm"` do what you write). |
+| `timezone` | `"local"` | The host's zone; `"UTC"`; a fixed offset `"+HH:MM"` / `"-HH:MM"` (one- or two-digit hours 0–14, minutes 00–59); or any IANA zone name (`"America/Denver"`, `"Europe/Berlin"`, …). An invalid name falls back to `local` and says so once in the plugin console. |
+| `source` | `"system"` | `"system"` — stamp the turn timestamp as the host reports it. `"network"` — additionally calibrate an offset against an HTTP time endpoint before stamping. |
 | `timeUrl` | `https://timeapi.io/api/time/current/zone?timeZone=UTC` | With `source: "network"`: any URL returning a parseable time — epoch seconds or ms (numbers or numeric strings), e.g. `epoch` / `epoch_ms` / `epochMs` / `unixtime` / `timestamp` fields, an ISO-8601 string (with or without a `Z`/`±HH:MM`/`±HHMM` suffix — naive ISO is assumed UTC) under `dateTime`/`utc`/`iso`, or a timeapi.io-style `{"year":…,"month":…,"day":…}` body. |
 | `syncMinutes` | `60` | Resync period for the network calibration; values below 1 clamp to 1 minute (0 or unset means the 60-minute default). |
+
+**`source: "network"` needs a manifest edit you have to make yourself.** Outbound HTTP in the window half goes through the host's `Http` service, which the `network` capability gates, and this plugin **ships no capabilities** (they are default-deny, and the default `"system"` source asks for nothing). If you set `source: "network"` on the shipped manifest, the request is refused: the plugin logs one console error naming the exact fix — add `capabilities = ["network"]` to `plugin.toml` — and stamps show `[time unavailable]` until you do. It will never quietly pretend to be calibrated.
 
 Notes on the choices:
 
 - **Fixed offsets shift the epoch and read UTC fields** — they do not string-map to `Etc/GMT±N`, whose sign is *inverted* (`Etc/GMT+5` is UTC−5). If you want a hard −5, write `"-05:00"` (or `"Etc/GMT+5"` and let `Intl` apply the zone database's own, correct, quirk).
 - IANA zones follow real DST via the platform's `Intl` tables: `America/Denver` renders 05:00 for a January noon-UTC stamp and 06:00 for a July one.
-- **`source: "system"` already means "the server's clock", not "your PC's clock"** — `time.created` is stamped by the OpenCode server that created the message. On the desktop app that server runs on your machine, so there is no meaningful `"server"` source option left to offer: it would be an alias for `"system"`. The `"network"` source earns its keep when the server is *remote* and its clock is not yours to trust. Raw NTP (UDP/123) is unreachable from an Electron renderer, so `"network"` is honestly an HTTP time check: it fetches `timeUrl`, records the offset against the renderer clock once, and adds that offset to every stamp until the next resync. Until the first success, stamps show `[time unavailable]`; after a success, a failed resync keeps the last known offset and logs it rather than blanking the timeline.
+- Raw NTP (UDP/123) is unreachable from the app's plugin VM, so `"network"` is honestly an HTTP time check: it fetches `timeUrl`, records the offset against the host clock once, and adds that offset to every stamp until the next resync. Until the first success, stamps show `[time unavailable]`; after a success, a failed resync keeps the last known offset and logs it rather than blanking the timeline.
 
 ## Failure mode
 
-A stamp whose time cannot be determined shows a loud amber **`[time unavailable]`** instead of a plausible wrong time — intentional: a silently-falling-back clock is the bug class this plugin cares about. It appears when `source: "network"` has not synced yet, when a message genuinely carries no creation time, or while the app's message store is mid-reload.
-
-## Uninstall
-
-Delete the plugin entry from `opencode.json` (or add `"-timeline-timestamps"` to the array). Stamps disappear on the next reload; the plugin never wrote anything to your sessions.
+A stamp whose time cannot be determined renders a loud **`[time unavailable]`** in the theme's warning token instead of a plausible wrong time — intentional: a silently-falling-back clock is the bug class this plugin cares about. It appears when the timeline has no timestamp for a finished turn, when the `Timeline` service cannot be reached, or when `source: "network"` has been configured but has not synced (including the capability refusal above). A *streaming* turn with no timestamp yet renders nothing at all, so the marker never spams mid-reply.
 
 ## LIMITATIONS — read before relying on this
 
-- **This is outside the supported plugin contract.** Upstream's own GUI-plugin doctrine for the timeline is, verbatim, **"No timeline work."** — `session.header` is the only timeline surface the host hands plugins. This plugin therefore injects global CSS and mutates the app's own timeline DOM instead of using a supported extension point: nothing here can corrupt your sessions (the plugin writes no data), but the app update cycle is free to reflow the DOM this decorates, and no upstream change owes this plugin a compatibility pass.
-- **The request exists and was declined.** Issue [#44588](https://github.com/anomalyco/opencode/issues/44588) ("Date time format in the conversation") was closed as *not planned*, and [PR #45590](https://github.com/anomalyco/opencode/pull/45590) (a timestamp on the message meta line) was closed unmerged. The public SDK docs, <https://opencode.ai/docs/build/plugins/gui>, list the supported surfaces and include no message row. The doctrine line quoted above lives in the repo guide `packages/gui-plugins/README.md`, "Runtime rules".
-- **The app already shows a per-message time — behind a menu.** Hover a user message, click the chevron ("More actions"), and the first row is `Today, 10:05 AM`. That is useful once; it is useless for scanning an overnight session. This plugin's only job is to surface that number without the click, on every row type.
-- **It depends on internal `data-*` attributes** (`data-timeline-row`, `data-message-id`, `data-timeline-part-id(s)`, `data-slot="session-turn-message-container"`). When some future Desktop update renames those, stamps vanish or misplace — by design of the surface, not by bug in this implementation. The repair is a few selector edits; expect occasional attention.
-- **Tested on OpenCode Desktop 2.4.1 (Windows).** The GUI plugin API is explicitly experimental (the `-experimental` in `gui-experimental` says so); other versions are unproven. The config-reload path and the `github:` install were each verified only on that build.
+- **Stamps appear under assistant turns only — never under your prompts.** That is host law, not a setting: the footer only mounts when `turn_footer_info` resolves, and it begins — verbatim — `if !matches!(t.messages.get(idx), Some(Message::Assistant(_))) { return None; }` (`packages/desktop/crates/session-view/src/timeline/tail.rs` at `v2.6.3`). The same function pins `messageId` to the turn's *first* assistant message "so `messageId` stays stable across steps", which is why you get one stamp per turn, not per step.
+- **Stamps do not tick.** The host memoizes finished footers, and this plugin runs no timer. A settled stamp is drawn once and stays. Corollary: if the timeline catches up late, the `[time unavailable]` under that turn is replaced the next time the host re-renders that footer, not the instant the data lands. The plugin deliberately does not subscribe to `Timeline.Changed` to force it: that signal is `Signal<[]>`, which exposes no version counter to feed `view.Memo`'s `MemoVersion`, and refreshing every settled footer on every timeline change to fix one rare case is a bad trade.
+- **The export is still named `-experimental`.** The types live at `@opencode/plugin/gui-experimental/opencode.d.ts`, and the contract header reads "OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins." Experimental in name; documented and first-party in substance.
+- **Contract rule, verbatim:** *"A host runs a plugin whose contract has the same major version. When the plugin targets a newer minor version than the host, the host still loads it and logs one warning in the console."* (`packages/desktop/crates/opencode-plugin-spec/docs/api.md` at `v2.6.3`.) This manifest targets `contract = "1.21"`; a 1.x host runs it, a 2.x host will not.
+- **We believe we are the first consumer of `session.message.footer`.** The first-party plugins shipped at `v2.6.3` (`usage`, `debug`) do not use it — the only `AddSlot` in either is `debug_init.js:283 at: "window.bottom"`. Upstream therefore owes this plugin no compatibility pass on that slot; if the slot's props shift, expect the stamps to fall to the marker rather than to lie.
 - **`[time unavailable]` is a designed failure mode, not a defect** — see [Failure mode](#failure-mode).
 - **No upstream endorsement.** "OpenCode" and its timeline layout belong to the OpenCode project; this is an independent plugin and nothing here reflects official roadmap.
 
+## Uninstall
+
+Delete the plugin entry from `opencode.json`. Stamps disappear on the next load; the plugin never wrote anything to your sessions.
+
 ## Notes for maintainers
 
-- **Do not add an `"exports"` field to `package.json` without re-proving `"features": {"server": true, "gui": true}` on `/api/plugin`.** Measured on 2.4.1 with `file://` installs: with an `exports` map the app resolved `./gui-experimental` through the package name and silently produced **no GUI** (`server: true` only, and no toggle under Settings > Extensions). Without `exports`, the root `gui-experimental.cjs` loads and both halves appear. The current layout is deliberate, not an omission.
-- The repo root **is** the plugin directory (no build step): edit `gui-experimental.cjs` in place and the config watcher reloads every window. The `test/` harness (`node test/options.test.cjs`, zero dependencies) covers the options core — format presets, a 2000-epoch legacy-format parity sweep, zone math including DST and the `Etc/GMT` sign inversion, the payload parser's accepted shapes, and the network-clock state machine including the retry schedule and stop-during-in-flight teardown. Run it before pushing; it never launches the app and prints `PASS <n> assertions, 0 failed` on the last line (fake-fetch console noise above it is expected).
-- The plugin registers **no** chat/prompt/permission hooks by design; `index.ts` is an empty server setup so the desktop lists the plugin. Any future hook that *reads or rewrites message text* must not touch stamps — keep the model blind to them.
-- The one test trick worth knowing: the network source can be exercised against `data:` URLs (e.g. `"data:application/json,%7B%22epoch%22%3A1000000000%7D"` for a pinned 2001 epoch) — a decisive, offline, visibly-shifted calibration in the real renderer.
+- **Do not add an `"exports"` field to `package.json`.** A local plugin directory *without* `exports` is the shape that loads the root `plugin.toml`. Measured on 2.4.1 with `file://` installs: with an `exports` map the app resolved through the package name and silently produced **no GUI** (`server: true` only). Nothing here proves that changed in 2.6.3, and the safe layout costs nothing.
+- **Layout:** `init.js` is the window half (`module.exports = plugin.defineWindow(...)`); `stamp-core.js` holds the pure format/zone/decision logic and imports **nothing at all**, which is what keeps it unit-testable; `clock.js` holds the network clock. Sibling `require("./stamp-core")` is first-party house style — `packages/desktop/plugins/usage/init.js` does `require("./limits")`.
+- **Tests:** `node test/options.test.cjs` (plain node, zero deps) prints `MODEL-BLIND: 0 hook identifiers` and ends with `PASS <n> assertions, 0 failed`. It never launches the app; it compiles the real files and gives them fake host modules, and it **throws on any host module id the 1.21 host would not hand out** — so a resurrected `solid-js` or `@opencode/plugin/gui` import fails here instead of in the field. Console noise from the deliberate failure tests above the `PASS` line is expected.
+- **The audit leg is a class guard, not a formality:** it greps `init.js`, `stamp-core.js`, `clock.js` and `index.ts` for the server hook identifiers quoted in `@opencode/plugin@2.6.3`'s own types (the list and its sources are named in the test). Any future hook that *reads or rewrites message text* must not touch stamps — keep the model blind to them.
+- The `docs/stamps.png` screenshot is from the **legacy 2.4.1 DOM build**. A real 1.1.1 capture needs a running app, which this repo's test harness never starts.
 
 ## License
 

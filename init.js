@@ -79,16 +79,35 @@ module.exports = plugin.defineWindow((ctx) => {
   })
   clock.start()
 
+  // Turns' own contract is "the active or specified session"
+  // (opencode.d.ts:10937). `sessionId` is documented on this slot but the
+  // artifact census could not prove the host populates it, so a specified-session
+  // list that does not carry the message is retried against the active session -
+  // a footer only ever mounts inside that timeline. Never pass "": pass the id or
+  // undefined.
+  const scan = (turns, messageId) => {
+    for (const turn of turns) {
+      if (turn && turn.messageId === messageId) return Number(turn.timestamp) || 0
+    }
+    return undefined
+  }
+
+  let turnFailed = false
   const turnMs = (sessionId, messageId) => {
     if (!Timeline || typeof messageId !== "string" || !messageId) return 0
     try {
-      const turns = Timeline.Turns(sessionId) || []
-      for (const turn of turns) {
-        if (turn && turn.messageId === messageId) return Number(turn.timestamp) || 0
-      }
-      return 0
+      const wanted = sessionId || undefined
+      const found = scan(Timeline.Turns(wanted) || [], messageId)
+      if (found !== undefined) return found
+      if (wanted === undefined) return 0
+      const active = scan(Timeline.Turns(undefined) || [], messageId)
+      return active === undefined ? 0 : active
     } catch (error) {
-      console.error("[timeline-timestamps] Timeline.Turns failed:", error)
+      // Once, not per render: a host that cannot answer will not answer twice.
+      if (!turnFailed) {
+        turnFailed = true
+        console.error("[timeline-timestamps] Timeline.Turns failed; stamps show " + core.MISSING + ":", error)
+      }
       return 0
     }
   }
