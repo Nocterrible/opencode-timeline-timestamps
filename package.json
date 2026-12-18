@@ -1,6 +1,6 @@
 {
   "name": "timeline-timestamps",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Wall-clock stamps under OpenCode Desktop assistant turns. Display-only: the model never sees them.",

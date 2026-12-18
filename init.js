@@ -275,18 +275,36 @@ module.exports = plugin.defineWindow((ctx) => {
       if (decided.kind === "blank") return null
       const text = decided.kind === "stamp" ? core.formatWith(pattern, utcRead, decided.ms) : undefined
       const missing = text === undefined
+      // A BARE ui.text: no row wrapper, no w, no justify, no margins, no spacer.
+      // The host puts our node in col().key("plugin-message-footer").w_full()
+      // (tail.rs:132-135), whose cross-axis default is start, so this lands flush
+      // left on its own line, directly under the turn's own meta row - "Model ·
+      // 1s · tok/s", settled.rs:107 row().key("meta"). Placement therefore comes
+      // from the host's layout, not from anything we emit.
+      // True INLINE placement beside that meta text is not reachable from a
+      // contribution: our node is a SIBLING of the lane, appended by wrap_tail
+      // (tail.rs:132-135), and the lane's height is decided before plugin content
+      // exists (lane_h at tail.rs:348, applied at :351). So own-line-under-meta is
+      // the honest best, and the host's own mt(4.0)/gap(4.0) on that column is the
+      // "belongs to the block above" rhythm (timeline gaps S=16/M=20/L=32,
+      // rhythm.rs:30-35) keep the next prompt clearly separated.
+      // 0.2.1 wrapped this in ui.row({w:"full", justify:"end"}) - correct for the
+      // 0.1.x plugin's USER rows, wrong for an assistant-turn stamp: right-aligned
+      // above a right-aligned user bubble it read as attached to the reader's own
+      // message. Do not reintroduce a justify here; the suite sweeps for it.
+      // Lengths are logical points scaled by the host (UiSize, opencode.d.ts:354-
+      // 355; api.md:1862), so we emit no padding at all - nothing drifts at 100%
+      // or 150% display scale, and alignment is never bought with compensation.
       // "text-weaker // Tertiary text: hints, placeholders and timestamps." and
-      // "status-warning // Needs attention." - both verbatim SemanticToken entries
+      // "status-warning // Needs attention." - verbatim SemanticToken entries
       // (opencode.d.ts:23 and :42). A literal hex would not follow the theme.
-      return ui.row({ w: "full", justify: "end" }, [
-        ui.text(missing ? core.MISSING : text, {
-          color: missing ? "status-warning" : "text-weaker",
-          size: 11,
-          mono: true,
-          tabular: true,
-          noWrap: true,
-        }),
-      ])
+      return ui.text(missing ? core.MISSING : text, {
+        color: missing ? "status-warning" : "text-weaker",
+        size: 11,
+        mono: true,
+        tabular: true,
+        noWrap: true,
+      })
     })
   }
 
