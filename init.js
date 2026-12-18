@@ -18,6 +18,17 @@
 //   ctx.options                                  // :11123 readonly options, @since 1.20
 //   ctx.AddSlot({id, at, order, render})         // :11267 AddSlot(spec: SlotSpec): Contribution
 //   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10935)
+//   ctx.GetService("System").UtcOffset(ms)       // SystemService :10255, :10269-10270
+//       "The local time zone's offset from UTC in seconds, at that time." (also
+//       api.md:407); the GetService overload's name string is `GetService(name:
+//       "System")` at :11174. `.Now()` is :10267-10268, "The wall clock in
+//       milliseconds since the Unix epoch."
+//   ctx.GetService("I18n").Date(ms, "timeZone")  // I18nService :10813, :10826-10827
+//       "The moment `ms` (milliseconds since the Unix epoch) in local time, in
+//       `style`."; "timeZone" is a member of DateStyle (:259); GetService at :11210.
+// The runtime has NO Intl: packages/cli-rs/crates/plugin/src/script/
+// psychoscript.d.ts:326 (v2.6.3) "Psychoscript does not expose a global Intl", and
+// Date's string form is host-timezone-free (:2420). Hence the two services above.
 //   view.Memo(key, version, build)               // :431 "calls `build` again only when
 //                                                    `version` changes ... Keep `key` unique"
 //   ctx.Disposing.Connect(...)                   // :11286 readonly Disposing: Signal<[DisposeReason]>
@@ -47,10 +58,64 @@ module.exports = plugin.defineWindow((ctx) => {
   const pattern = Object.prototype.hasOwnProperty.call(core.PRESETS, rawFormat)
     ? core.PRESETS[rawFormat]
     : rawFormat || core.PRESETS.compact
-  let read = core.partsReader(options.timezone === undefined ? "local" : options.timezone)
-  if (!read) {
-    console.error("[timeline-timestamps] invalid timezone:", options.timezone, "- using local")
-    read = core.partsReader("local")
+  // The timezone option as the user wrote it. init ALWAYS hands the core a string,
+  // so every zone verdict comes from resolveZone: an unsupported name or a missing
+  // host offset becomes the loud marker, never a quiet re-render in another zone.
+  // An explicit "" is a config mistake and is treated as unsupported, not "local".
+  const timezone = typeof options.timezone === "string" ? options.timezone : "local"
+
+  // The host's zone, queried per instant. `UtcOffset(ms)` is "The local time zone's
+  // offset from UTC in seconds, at that time" (opencode.d.ts:10269-10270;
+  // api.md:407) - per-instant is what lands a historical stamp on the correct DST
+  // side. Acquired ONCE at setup; the core receives it as data and never touches a
+  // service. If it is missing or answers non-finitely, resolveZone says "no-host"
+  // and settled footers render the marker. There is deliberately no script-side
+  // fallback: the script-side fallback was the bug (a UTC-8 user got UTC).
+  let System = null
+  try {
+    System = ctx.GetService("System")
+  } catch (error) {
+    console.error("[timeline-timestamps] System service unavailable:", error)
+  }
+  const zoneAt = (instantMs) => (System && System.UtcOffset ? System.UtcOffset(instantMs) : undefined)
+
+  // SELF-CHECK, once, so this bug class cannot hide again: the offset we derived
+  // must agree with how the host renders its own zone. `I18n.Date(ms, style)` is
+  // "The moment `ms` … in local time, in `style`" (opencode.d.ts:10826-10827) and
+  // "timeZone" is a DateStyle member (:259) - the same host formatter the app uses
+  // for its "Today, 10:05 AM" row. Agreement is logged; disagreement STOPS
+  // rendering (marker) rather than print a plausible wrong hour.
+  let zoneTrusted = true
+  const nowMs = () => (System && System.Now ? System.Now() : Date.now())
+  try {
+    const I18n = ctx.GetService("I18n")
+    const derived = zoneAt(nowMs())
+    if (typeof derived !== "number" || !Number.isFinite(derived)) {
+      console.info("[timeline-timestamps] local zone offset: unavailable from the host")
+    } else {
+      const check = core.checkZoneAgreement(derived, I18n && I18n.Date ? I18n.Date(nowMs(), "timeZone") : "")
+      if (check.parsed && check.ok === false) {
+        zoneTrusted = false
+        console.error(
+          "[timeline-timestamps] zone disagreement: derived " + check.derived.text + " but the host renders \"" +
+            check.host + "\"; stamps show " + core.MISSING + " until this is resolved",
+        )
+      } else if (check.parsed) {
+        console.info("[timeline-timestamps] local zone offset: " + check.derived.text + " (host I18n: " + check.host + ")")
+      } else {
+        // The host string was unreadable, so the check has no verdict - it must
+        // not veto stamps it cannot judge. The offset itself still came from the
+        // host, which is the thing that matters.
+        console.info("[timeline-timestamps] local zone offset: " + check.derived.text + " (host I18n rendering unreadable, agreement check skipped)")
+      }
+    }
+  } catch (error) {
+    // No I18n is not a reason to refuse stamps - the offset came from System.
+    // Degrade the check to logging the derived offset, and say that out loud.
+    console.info(
+      "[timeline-timestamps] local zone offset: " + core.offsetToText(zoneAt(nowMs())) +
+        " (I18n unavailable, agreement check skipped: " + String((error && error.message) || error) + ")",
+    )
   }
 
   // A service this half cannot live without is logged once, at setup, never per
@@ -90,7 +155,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   let footer = null
-  const clock = network.createClock(options, request, () => Date.now(), undefined, () => {
+  const clock = network.createClock(options, request, nowMs, undefined, () => {
     // The offset moved. The host memoizes settled footers, so the only way a
     // stamp there can change is to be asked again: Contribution.Refresh()
     // "Asks the host to call the contribution's `show`, `list` or `render`
@@ -132,16 +197,32 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  // The reader is UTC-only by construction: decideStamp has already shifted the
+  // instant into the resolved zone, so a zone-independent read is exactly right.
+  const utcRead = (ms) => core.utcParts(new Date(ms))
+  let zoneLogged = false
+
   const render = (view, props) => {
-    const decided = core.decideStamp({
-      turnMs: turnMs(props.sessionId, props.messageId),
-      completed: props.completed,
-      offset: clock.offset(),
-    })
-    // One memo, one key, version = the whole reason the text is what it is.
+    const decided = zoneTrusted
+      ? core.decideStamp({
+          turnMs: turnMs(props.sessionId, props.messageId),
+          completed: props.completed,
+          offset: clock.offset(), // network calibration - applied FIRST
+          timezone, // init always supplies it: every zone verdict comes from resolveZone
+          zoneAt, // host UtcOffset at the stamped instant -> DST-correct historical stamps
+        })
+      : { kind: "unavailable", ms: 0, version: "zone-disagreement" }
+    // A zone that cannot be resolved is announced once, not per footer per render.
+    if (decided.zone && !zoneLogged) {
+      zoneLogged = true
+      console.error(core.zoneErrorText(decided.zone))
+    }
+    // One memo, one key, version = the whole reason the text is what it is: the
+    // turn instant, the clock offset AND the zone offset, so a late timestamp, a
+    // fresh calibration or a DST crossing can each replace the marker on its own.
     return view.Memo("stamp", decided.kind + "|" + decided.version, () => {
       if (decided.kind === "blank") return null
-      const text = decided.kind === "stamp" ? core.formatWith(pattern, read, decided.ms) : undefined
+      const text = decided.kind === "stamp" ? core.formatWith(pattern, utcRead, decided.ms) : undefined
       const missing = text === undefined
       // "text-weaker // Tertiary text: hints, placeholders and timestamps." and
       // "status-warning // Needs attention." - both verbatim SemanticToken entries
