@@ -23,3 +23,5 @@ Newest entry at the bottom. One line per decision: `date | who | decided | rejec
 2026-12-17 | owner | relabel the footer "assistant turn start:" and document the anchor as the turn's first assistant message | rejected computing a true turn end from message data | because a per-session fetch costs every user forever for one word, and start is the more useful number when scanning an overnight session
 
 2026-12-18 | owner | label the footer "assistant turn end:" backed by a computed end read from message rows (max assistant time.completed from the anchor to the next user row, via the host Server service; renders nothing when the end cannot be read) | rejected keeping "assistant turn start:" as the anchor hedge (reverses the 2026-12-17 line above, which stays as written) | because on his own fixture the hedge was 33 minutes (1971.6 s) from the truth
+
+2026-12-18 | architect+reviewer | accepted render-nothing caching and the 1000-row cap as documented residue | rejected a bounded retry this wave | because a retry loop against a permanently failing read is worse than a missing stamp

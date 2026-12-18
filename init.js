@@ -297,7 +297,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // Server.IsLive() is "The window works with a live server rather than an
   // offline fixture" (opencode.d.ts:9875) - DIAGNOSTIC ONLY, never a gate: no
   // read is ever suppressed for it. A blank footer has no on-screen signal
-  // (console.* is the only channel, README:134), so when an end-read fails on
+  // (console.* is the only channel, README:137), so when an end-read fails on
   // a window that is not attached to a live server, the cause line says so.
   const liveNote = () => {
     try {
@@ -354,7 +354,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // MAX_ROWS.
   const MAX_CACHE_ENTRIES = 512
   // 512, and the reason: the host itself wipes its footer-surface cache above
-  // 256 entries (README:126), so a long session must not grow the window
+  // 256 entries (README:129), so a long session must not grow the window
   // process's heap one turn at a time. Eviction costs at most a replay: every
   // page is host-cached at version 0, so a re-walk of an evicted turn reads no
   // network twice.
@@ -362,7 +362,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const verdictKeys = []
   // Once per cause, per half (clock.js:84-88 law): a blank footer must be
   // triageable, and console.* is this plugin's only channel - measured 0 hits
-  // in every structured log (README:134). The causes: no session id, Server
+  // in every structured log (README:137). The causes: no session id, Server
   // unavailable (in endResource), the host's own Resource error string, a
   // throwing Resource, an unreadable payload, a capped walk.
   let noSessionLogged = false
@@ -402,7 +402,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // redraws when the answer lands" (:9856-9862), so a loading page just returns
   // and the host's own redraw drives the next observation. Every host call here
   // is guarded in the file's existing per-call style - render must never throw
-  // (README:126: a throwing render kills that message's footer until reload).
+  // (README:129: a throwing render kills that message's footer until reload).
   const advanceWalk = (entry) => {
     let resource = null
     try {

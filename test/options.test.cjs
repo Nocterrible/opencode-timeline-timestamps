@@ -596,7 +596,7 @@ async function run() {
 
   // 16e1b. And the throwing-Resource variant: a host call that EXPLODES
   // degrades to blank + one error, never to a footer killed until reload
-  // (README:126 - a throwing render is permanent damage).
+  // (README:129 - a throwing render is permanent damage).
   const boom = makeHost({ Server: { Resource: () => { throw new Error("resource exploded") } } })
   const boomReport = await quiet(async () => {
     initModule.__setup(boom)

@@ -25,7 +25,8 @@ const MISSING = "[time unavailable]"
 
 // Presets carry no brackets since 0.2.2: the brackets existed to visually fence a
 // bare, unlabeled stamp, and init now prefixes the fixed label - "assistant turn
-// start: ", from LABEL in init.js - so the brackets are noise. Nothing is lost:
+// end: " as of 0.2.3, from LABEL in init.js - so the brackets are noise. Nothing
+// is lost:
 // brackets are literal characters in the token grammar, so
 // "format": "[MM-DD h:mm A]" reproduces 0.2.1 byte for byte, and the suite asserts
 // that rather than arguing it.
