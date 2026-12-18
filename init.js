@@ -12,7 +12,7 @@
 //       first-party debug/init.js:8 does exactly this (ui is required, not global)
 //   ctx.options                                  // :11123 readonly options, @since 1.20
 //   ctx.AddSlot({id, at, order, render})         // :11267 AddSlot(spec: SlotSpec): Contribution
-//   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10224)
+//   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10935)
 //   view.Memo(key, version, build)               // :431 "calls `build` again only when
 //                                                    `version` changes ... Keep `key` unique"
 //   ctx.Disposing.Connect(...)                   // :11286 readonly Disposing: Signal<[DisposeReason]>
@@ -61,7 +61,7 @@ module.exports = plugin.defineWindow((ctx) => {
     console.error("[timeline-timestamps] Http service unavailable:", error)
   }
 
-  // HttpRequest.timeout is seconds (opencode.d.ts:6328); the response carries
+  // HttpRequest.timeout is seconds (opencode.d.ts:6318-6319); the response carries
   // `text` as a string. FetchAsync refuses when the `network` capability is not
   // declared, and clock.js logs that refusal once with the exact manifest fix.
   const request = (url) =>
@@ -74,7 +74,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // The offset moved. The host memoizes settled footers, so the only way a
     // stamp there can change is to be asked again: Contribution.Refresh()
     // "Asks the host to call the contribution's `show`, `list` or `render`
-    // again" (opencode.d.ts:401).
+    // again" (opencode.d.ts:403).
     if (footer) footer.Refresh()
   })
   clock.start()

@@ -414,7 +414,11 @@ async function run() {
   // permission.d.ts PermissionHooks "evaluate" and aisdk.d.ts AISDKHooks "sdk"/
   // "language" are single words that would false-positive as prose, so they are
   // covered by their domain prefixes below, not listed bare), plus the legacy
-  // 1.x hook names the port must not resurrect. Matched with word boundaries.
+  // 1.x hook names the port must not resurrect. Matched with word boundaries, and
+  // the TRAILING boundary is load-bearing: it is what stops the `experimental.`
+  // clause from firing on the deleted bundle's filename (`gui-experimental.cjs`)
+  // mentioned in comments. A naive grep hits that filename twice; this audit
+  // correctly reports 0, because `experimental.c` is not a hook identifier.
   const HOOK_IDS = [
     "chat.message", "chat.params", "chat.headers",
     "permission.ask", "permission.update", "permission.evaluate",

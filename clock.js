@@ -7,7 +7,7 @@
 // What the 1.21 host forced, and only this: the window half has no `fetch`.
 // Outbound HTTP goes through the Http service -
 //   opencode.d.ts:9912  interface HttpService { FetchAsync(request: HttpRequest): Promise<HttpResponse> }
-//   opencode.d.ts:6328  /** Seconds before it gives up. Defaults to 30. */ timeout?: number;
+//   opencode.d.ts:6318  /** Seconds before it gives up. Defaults to 30. */ timeout?: number;
 //   opencode.d.ts:6333  interface HttpResponse { ok: boolean; status: number; ... text: string; }
 //   api.md:1822         | `"network"` | Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`). Since 1.20. |
 // So `fetch(url, {cache:"no-store", signal: AbortSignal.timeout(5000)})` became
