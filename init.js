@@ -17,7 +17,9 @@
 //       packages/desktop/plugins/debug/init.js:8 does exactly this (ui is required, not global)
 //   ctx.options                                  // :11123 readonly options, @since 1.20
 //   ctx.AddSlot({id, at, order, render})         // :11267 AddSlot(spec: SlotSpec): Contribution
-//   ctx.GetService("Timeline").Turns(sessionId?) // :10938, window half only (:10935)
+//   ctx.GetService("Timeline").Changed           // :10943, window half only (:10935); since 0.2.3 a repaint signal only, not a data source
+//   ctx.GetService("Server").Resource(path, ver) // ServerService :9856-9862: "A GET of `path`, cached until `version` changes. Safe in a render: synchronous, window redraws when the answer lands."
+//   ctx.GetService("Sessions").Routed()          // SessionsService :9822-9823 "The session this window shows."; Session.id at :6046/:6048
 //   ctx.GetService("System").UtcOffset(ms)       // SystemService :10255, :10269-10270
 //       "The local time zone's offset from UTC in seconds, at that time." (also
 //       api.md:407); the GetService overload's name string is `GetService(name:
@@ -43,7 +45,16 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const core = require("./stamp-core")
 const network = require("./clock")
+const turnEnd = require("./turn-end")
 
+// SIZE (0.2.3): 648 lines - past the 450 target, under the 900 line where a split
+// or a justification becomes mandatory; this paragraph is the justification. The
+// growth is one seam deep - lazy Server/Sessions acquisition, the verdict cache,
+// and the advanceWalk observer - and all three close over ctx and the once-per-
+// cause log flags, so extracting them into a sibling would trade the number for
+// indirection without moving a single testable line (the testable half, the rule,
+// already lives pure in turn-end.js, imports NOTHING, and is 246 lines). Split
+// this file when it next grows, at exactly those three seams.
 // Ascending order among contributions on this slot. No first-party plugin uses
 // it: the only ctx.AddSlot in the shipped plugins is
 // packages/desktop/plugins/debug/init.js:281 (`at: "window.bottom"`, :283), and
@@ -54,16 +65,24 @@ const SLOT_ORDER = 100
 // The attribution prefix, owner's wording. A fixed literal, deliberately NOT an
 // option: a configurable label buys a second surface (docs, validation, locale) that
 // nobody asked for, and one string is what the misreading needs.
-// Why "start": our footer is keyed to the turn's FIRST assistant message (the host
-// uses that id so it stays stable across steps), so the datum is that anchor's
-// instant. Upstream documents no semantics for it - "Epoch timestamp in
-// milliseconds, or 0 when unknown" (opencode.d.ts:9053, field :9056) with `completed`
-// as a separate field (:9066) - and there is no turn-level HTTP surface to check
-// against (host openapi.json: 175 paths, zero turn/timeline entries). A literally
-// true "end" would need a per-session message fetch; this plugin deliberately does
-// not do that for one word. "start" is the best-supported reading, NOT a proven
-// measurement - README LIMITATIONS carries the honest status and the pending check.
-const LABEL = "assistant turn start: "
+// Why "end" is TRUE (0.2.3, owner reversal of the 0.2.2 hedge): the printed number
+// is the turn's computed END, read from message rows through the host's own Server
+// service. Server.Resource(path, 0) is "A GET of `path`, cached until `version`
+// changes. Safe in a render: synchronous, window redraws when the answer lands."
+// (opencode.d.ts:9856-9862). The rule (turn-end.js): from the anchor - the turn's
+// FIRST assistant message, which the host keys the footer to (:35-40 above) - walk
+// forward in time and take the maximum finite assistant time.completed, stopping
+// before the next user row; idle rows do NOT stop the walk, because the 2.6.3
+// openapi turn semantics ("A turn runs from the first prompt after the session was
+// last idle until its next idle marker") allow many idle rows inside one turn - a
+// live session showed 14. The 0.2.2 comment here called "start" the best-supported
+// reading; on the owner's fixture that anchor sat 1971.6 s before the turn's last
+// assistant completion (CHANGELOG 0.2.2), so the hedge was reversed, not refined.
+// No capability is required or declared: the Capability enum (opencode.d.ts:316) is
+// 12 members and none gates a read - api.md at dbcbf8dc scopes `server-write`
+// verbatim to "`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`,
+// `Server.RpcAsync`, `Composer.SendAttachment`" - so plugin.toml gains nothing.
+const LABEL = "assistant turn end: "
 
 module.exports = plugin.defineWindow((ctx) => {
   // Options are read ONCE, here, at setup. A change to this plugin's `options` in
@@ -180,9 +199,11 @@ module.exports = plugin.defineWindow((ctx) => {
     if (typeof degraded === "number") noteSandboxClaimsUtc(claim, degraded)
   }
 
-  // A service this half cannot live without is logged once, at setup, never per
-  // render. Without Timeline nothing is resolvable, so every settled footer
-  // shows the loud marker - a visible absence, not a plausible guess.
+  // Timeline is no longer a DATA source since 0.2.3 - the end comes from the
+  // Server read below - but its Changed signal stays the belt-and-braces repaint
+  // (see the F1 note at the subscription). A missing Timeline therefore costs
+  // repaints, not stamps; the acquisition failure is still logged once, at
+  // setup, never per render.
   let Timeline = null
   try {
     Timeline = ctx.GetService("Timeline")
@@ -215,6 +236,75 @@ module.exports = plugin.defineWindow((ctx) => {
       ? Http.FetchAsync({ url, timeout: 5 })
       : Promise.reject(new Error("Http service unavailable"))
   }
+  // F4 (gate) law governs the 0.2.3 services too: Server and Sessions are
+  // acquired lazily, inside the paths that need them, and each failure is
+  // logged ONCE, never per render - a default install must never see a service
+  // message it did not ask for (the reason the Http block above exists).
+  let Server = null
+  let serverFailed = false
+  const endResource = (path) => {
+    if (!Server) {
+      try {
+        Server = ctx.GetService("Server")
+      } catch (error) {
+        if (!serverFailed) {
+          serverFailed = true
+          console.error("[timeline-timestamps] Server service unavailable; turn-end stamps render blank:", error)
+        }
+        return null
+      }
+    }
+    if (!Server || typeof Server.Resource !== "function") {
+      if (!serverFailed) {
+        serverFailed = true
+        console.error("[timeline-timestamps] Server service has no Resource; turn-end stamps render blank")
+      }
+      return null
+    }
+    return Server.Resource(path, 0)
+  }
+  // Server.IsLive() is "The window works with a live server rather than an
+  // offline fixture" (opencode.d.ts:9875) - DIAGNOSTIC ONLY, never a gate: no
+  // read is ever suppressed for it. A blank footer has no on-screen signal
+  // (console.* is the only channel, README:134), so when an end-read fails on
+  // a window that is not attached to a live server, the cause line says so.
+  const liveNote = () => {
+    try {
+      if (Server && typeof Server.IsLive === "function" && !Server.IsLive()) {
+        return " (the window is not attached to a live server)"
+      }
+    } catch (error) {
+      // the witness itself failed; nothing to append
+    }
+    return ""
+  }
+  // SlotProps.sessionId is OPTIONAL (opencode.d.ts:7810-7901) and no census has
+  // ever proved the host populates it for this slot (README LIMITATIONS), so
+  // the fallback is the documented accessor: Sessions.Routed() - "The session
+  // this window shows" (:9822-9823) - whose Session.id is the session id
+  // (interface Session :6046, id :6048). There is no other fallback; if neither
+  // answers, the footer renders nothing and names the cause once.
+  let Sessions = null
+  let sessionsFailed = false
+  const routedSessionId = () => {
+    if (!Sessions) {
+      try {
+        Sessions = ctx.GetService("Sessions")
+      } catch (error) {
+        if (!sessionsFailed) {
+          sessionsFailed = true
+          console.error("[timeline-timestamps] Sessions service unavailable; no routed session to fall back to:", error)
+        }
+        return ""
+      }
+    }
+    try {
+      const routed = Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() : null
+      return routed && typeof routed.id === "string" ? routed.id : ""
+    } catch (error) {
+      return ""
+    }
+  }
 
   let footer = null
   const clock = network.createClock(options, request, nowMs, undefined, () => {
@@ -226,37 +316,150 @@ module.exports = plugin.defineWindow((ctx) => {
   })
   clock.start()
 
-  // Turns' own contract is "the active or specified session"
-  // (opencode.d.ts:10937). `sessionId` is documented on this slot but the
-  // artifact census could not prove the host populates it, so a specified-session
-  // list that does not carry the message is retried against the active session -
-  // a footer only ever mounts inside that timeline. Never pass "": pass the id or
-  // undefined.
-  const scan = (turns, messageId) => {
-    for (const turn of turns) {
-      if (turn && turn.messageId === messageId) return Number(turn.timestamp) || 0
+  // Per-(session, anchor) turn-end verdicts in a plain object plus an
+  // insertion-order key array - no Map, whose Psychoscript builtin is unproven
+  // from any file on this box. A COMPLETED entry stores ONLY the verdict, never
+  // the rows; an in-flight walk holds rows and is bounded by turn-end.js's
+  // MAX_ROWS.
+  const MAX_CACHE_ENTRIES = 512
+  // 512, and the reason: the host itself wipes its footer-surface cache above
+  // 256 entries (README:126), so a long session must not grow the window
+  // process's heap one turn at a time. Eviction costs at most a replay: every
+  // page is host-cached at version 0, so a re-walk of an evicted turn reads no
+  // network twice.
+  const verdicts = {}
+  const verdictKeys = []
+  // Once per cause, per half (clock.js:84-88 law): a blank footer must be
+  // triageable, and console.* is this plugin's only channel - measured 0 hits
+  // in every structured log (README:134). The causes: no session id, Server
+  // unavailable (in endResource), the host's own Resource error string, a
+  // throwing Resource, an unreadable payload, a capped walk.
+  let noSessionLogged = false
+  let endErrorLogged = false
+  let threwLogged = false
+  let payloadLogged = false
+  let capLogged = false
+  let progressLogged = false
+
+  const cacheVerdict = (key, entry) => {
+    if (!Object.prototype.hasOwnProperty.call(verdicts, key)) verdictKeys.push(key)
+    verdicts[key] = entry
+    while (verdictKeys.length > MAX_CACHE_ENTRIES) {
+      delete verdicts[verdictKeys.shift()]
     }
-    return undefined
+    return entry
   }
 
-  let turnFailed = false
-  const turnMs = (sessionId, messageId) => {
-    if (!Timeline || typeof messageId !== "string" || !messageId) return 0
+  const finishWalk = (entry, verdict) => {
+    entry.walk = null // completed entries carry the verdict ONLY - never rows
+    entry.done = true
+    entry.kind = verdict.kind
+    entry.reason = verdict.reason
+    entry.ms = verdict.ms
+    return entry
+  }
+
+  const finiteNumber = (value) => {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : undefined
+  }
+
+  // Observe the walk's current page once and decide what THIS render does. At
+  // most one new read per render: Resource(path, 0) is "synchronous, window
+  // redraws when the answer lands" (:9856-9862), so a loading page just returns
+  // and the host's own redraw drives the next observation. Every host call here
+  // is guarded in the file's existing per-call style - render must never throw
+  // (README:126: a throwing render kills that message's footer until reload).
+  const advanceWalk = (entry) => {
+    let resource = null
     try {
-      const wanted = sessionId || undefined
-      const found = scan(Timeline.Turns(wanted) || [], messageId)
-      if (found !== undefined) return found
-      if (wanted === undefined) return 0
-      const active = scan(Timeline.Turns(undefined) || [], messageId)
-      return active === undefined ? 0 : active
+      resource = endResource(entry.path)
     } catch (error) {
-      // Once, not per render: a host that cannot answer will not answer twice.
-      if (!turnFailed) {
-        turnFailed = true
-        console.error("[timeline-timestamps] Timeline.Turns failed; stamps show " + core.MISSING + ":", error)
+      if (!threwLogged) {
+        threwLogged = true
+        console.error("[timeline-timestamps] turn-end read threw; footers render blank until it works" + liveNote() + ":", error)
       }
-      return 0
+      return finishWalk(entry, { kind: "unknown", reason: "resource-error" })
     }
+    if (!resource) return finishWalk(entry, { kind: "unknown", reason: "no-server" })
+    const generation = finiteNumber(resource.generation)
+    if (generation !== undefined) entry.generation = generation
+    if (resource.status === "loading") return entry
+    if (resource.status !== "ready") {
+      if (!endErrorLogged) {
+        endErrorLogged = true
+        // The host's own Resource.error string goes in VERBATIM - paraphrasing
+        // loses the cause. And no capability fix is suggested on purpose: a GET
+        // is not capability-gated in 1.21 (Capability :316 has no read member;
+        // api.md@dbcbf8dc scopes server-write to non-GET calls), so telling a
+        // user to add `network` would be a wrong hint, which is worse than none.
+        console.error(
+          "[timeline-timestamps] turn-end read reported status " + String(resource.status) + ": " + String(resource.error) +
+            "; footers render blank" + liveNote() +
+            " (a GET is not capability-gated in contract 1.21 - Capability enum :316, server-write scoped to non-GET - so this is not a missing-capability problem)",
+        )
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "resource-error" })
+    }
+    let payload = null
+    let cursor
+    try {
+      const json = resource.json
+      if (json && Array.isArray(json.data)) payload = json
+      cursor = json && json.cursor ? json.cursor.next : undefined
+    } catch (error) {
+      payload = null
+    }
+    if (!payload) {
+      if (!payloadLogged) {
+        payloadLogged = true
+        console.error("[timeline-timestamps] turn-end read returned no data array; footers render blank" + liveNote())
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "bad-payload" })
+    }
+    const grew = entry.walk.addPage(entry.token, payload)
+    const rows = entry.walk.rows()
+    if (entry.walk.overLimit()) {
+      if (!capLogged) {
+        capLogged = true
+        console.error(
+          "[timeline-timestamps] turn-end walk capped (" + entry.walk.pages() + " pages / " + rows.length +
+            " rows; limits " + turnEnd.MAX_PAGES + " pages, " + turnEnd.MAX_ROWS + " rows); this footer renders blank rather than a partial number",
+        )
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "capped" })
+    }
+    const verdict = turnEnd.turnEndFrom(rows, entry.anchorId)
+    // Once the anchor is seen the verdict is FINAL: page 1 is the newest
+    // (order=desc) and the walk only ever examines rows NEWER than the anchor,
+    // which are therefore all already held; older pages cannot contain a row it
+    // would examine, because the anchor is the turn's FIRST assistant message.
+    if (verdict.kind !== "unknown" || verdict.reason !== "anchor-not-in-rows") return finishWalk(entry, verdict)
+    // The anchor is beyond the newest edge - keep paging ONLY while the wire
+    // is making progress. Census 2026-12-18 (scratch/fixture-023c, 30 real
+    // pages): cursor.next was NON-NULL on every page, so the loop's stop
+    // conditions are progress-based, never cursor-absence-based: a page that
+    // contributed no new row ids, or a cursor pointing at a page already
+    // stored, ends the walk with unknown/no-progress rather than requesting
+    // once per redraw forever.
+    if (grew === 0) {
+      if (!progressLogged) {
+        progressLogged = true
+        console.error("[timeline-timestamps] turn-end walk made no progress (a page delivered no new rows); this footer renders blank rather than re-reading the same page forever")
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "no-progress" })
+    }
+    if (typeof cursor !== "string" || cursor === "") return finishWalk(entry, verdict) // cursorless answer: no further page exists to ask
+    if (entry.walk.sawToken(cursor)) {
+      if (!progressLogged) {
+        progressLogged = true
+        console.error("[timeline-timestamps] turn-end walk made no progress (the cursor repeated a page already read); this footer renders blank rather than looping")
+      }
+      return finishWalk(entry, { kind: "unknown", reason: "no-progress" })
+    }
+    entry.token = cursor
+    entry.path = turnEnd.nextPagePath(entry.sid, cursor)
+    return entry
   }
 
   // The reader is UTC-only by construction: decideStamp has already shifted the
@@ -265,10 +468,60 @@ module.exports = plugin.defineWindow((ctx) => {
   let zoneLogged = false
 
   const render = (view, props) => {
+    // The 0.2.3 decision order. Under the word "end" we print a number we READ,
+    // or nothing: the marker stays reserved for the clock/zone failures that
+    // already use it, and every cannot-read-the-end path renders nothing.
+    // 1. Streaming: draw nothing (0.2.2's live branch already drew nothing, and
+    //    a streaming turn has no completed times to read anyway).
+    if (props.completed !== true) return view.Memo("stamp", "live", () => null)
+    // 2. No anchor, no turn to locate.
+    if (typeof props.messageId !== "string" || !props.messageId) return view.Memo("stamp", "no-message", () => null)
+    // 3. Session id: the slot prop when present, else the routed session; both
+    //    are optional (SlotProps :7810-7901, Routed :9822-9823) and their joint
+    //    absence renders nothing, naming the cause ONCE.
+    let sid = typeof props.sessionId === "string" ? props.sessionId : ""
+    if (!sid) sid = routedSessionId()
+    if (!sid) {
+      if (!noSessionLogged) {
+        noSessionLogged = true
+        console.error("[timeline-timestamps] no sessionId in slot props and no routed session; turn-end stamps render blank (the console line is the only signal - see README failure modes)")
+      }
+      return view.Memo("stamp", "no-session", () => null)
+    }
+    // 4. Verdict cache: one walk per (session, anchor), at most one new read
+    //    per render; the host "redraws when the answer lands" (:9856-9862), so
+    //    a loading page simply renders nothing until that redraw.
+    const key = sid + "|" + props.messageId
+    let entry = Object.prototype.hasOwnProperty.call(verdicts, key) ? verdicts[key] : null
+    if (!entry) {
+      entry = cacheVerdict(key, {
+        done: false,
+        walk: turnEnd.createWalk(),
+        sid,
+        anchorId: props.messageId,
+        token: "first",
+        // The version argument passed to Server.Resource is the constant 0 (see
+        // endResource): the rows of a settled turn do not change, so "cached
+        // until `version` changes" is exactly the per-turn-once read we want.
+        path: turnEnd.firstPagePath(sid),
+        generation: 0,
+      })
+    }
+    if (!entry.done) entry = advanceWalk(entry)
+    if (!entry.done) return view.Memo("stamp", "pending", () => null)
+    // 5. An unreadable end renders NOTHING, never the marker. Reasons:
+    //    anchor-not-in-rows, no-completed, capped, no-progress, resource-error,
+    //    no-server, bad-payload - each blank footer stays triageable through
+    //    the once-per-cause console lines above.
+    if (entry.kind !== "end") return view.Memo("stamp", "unknown|" + String(entry.reason), () => null)
+    // 6. The end is in hand: the existing memo/format/marker path decides the
+    //    rest exactly as 0.2.2 did - a pending clock or an unresolved zone
+    //    still draws the loud marker, because there the number is real and the
+    //    READING is what failed.
     const decided = zoneTrusted
       ? core.decideStamp({
-          turnMs: turnMs(props.sessionId, props.messageId),
-          completed: props.completed,
+          turnMs: entry.ms, // the turn's true END - rule in turn-end.js
+          completed: true,
           offset: clock.offset(), // network calibration - applied FIRST
           timezone, // init always supplies it: every zone verdict comes from resolveZone
           zoneAt, // host UtcOffset at the stamped instant -> DST-correct historical stamps
@@ -282,10 +535,12 @@ module.exports = plugin.defineWindow((ctx) => {
       zoneLogged = true
       console.error(core.zoneErrorText(decided.zone))
     }
-    // One memo, one key, version = the whole reason the text is what it is: the
-    // turn instant, the clock offset AND the zone offset, so a late timestamp, a
-    // fresh calibration or a DST crossing can each replace the marker on its own.
-    return view.Memo("stamp", decided.kind + "|" + decided.version, () => {
+    // One memo, one key. The version carries the end branch, the Resource
+    // generation ("Changes with every new answer: put it in a memo's version",
+    // opencode.d.ts:6187-6200) so a page landing rebuilds the memo, and the
+    // existing decided.version - turn instant, clock offset, zone offset - so a
+    // fresh calibration or a DST crossing can each rebuild it on its own.
+    return view.Memo("stamp", "end|" + entry.generation + "|" + decided.kind + "|" + decided.version, () => {
       if (decided.kind === "blank") return null
       const text = decided.kind === "stamp" ? core.formatWith(pattern, utcRead, decided.ms) : undefined
       const missing = text === undefined
@@ -314,19 +569,20 @@ module.exports = plugin.defineWindow((ctx) => {
       // words: "which makes them appear to be tied to my bubble rather than the turn
       // above." One fixed literal prefix, NOT an option: a configurable label is a
       // second surface to document, validate and get wrong.
-      // SEMANTIC HONESTY: "start" is the best-supported reading of this value, not a
-      // measurement-proven fact. The datum is the turn's FIRST ASSISTANT MESSAGE
-      // instant (the footer is keyed to that id so it stays stable across steps);
-      // upstream documents the field only as "Epoch timestamp in milliseconds, or 0
-      // when unknown" (opencode.d.ts:9053) with `completed` kept separately (:9066),
-      // and no turn-level HTTP surface exists to check against. Do NOT write in docs
-      // that we measured this to be the turn's start, and do not "fix" the label by
-      // adding a per-session message fetch - that cost was refused on purpose. The
-      // honest status and the pending live check live in README LIMITATIONS.
+      // SEMANTIC HONESTY (0.2.3 reversal, owner's call): the 0.2.2 text here
+      // called "start" the best-supported reading and refused the message fetch;
+      // on the owner's own fixture that hedge sat 1971.6 s from the truth
+      // (CHANGELOG 0.2.2: anchor created 01:53:57.883Z vs last assistant
+      // completed 02:26:49.495Z). The fetch is now made - one host-cached page
+      // per settled turn - and the number is the computed END: the max assistant
+      // time.completed from the anchor to the next user row (rule in
+      // turn-end.js). Under this label a number prints ONLY when it was read: an
+      // unreadable end renders nothing, and the marker below stays reserved for
+      // the clock/zone failures that already use it.
       // Failure paths are deliberately NOT labelled: [time unavailable] and the
       // unsupported-zone marker are already self-describing and loud, and
-      // "assistant turn start: [time unavailable]" would attribute a time to a turn that
-      // produced none.
+      // "assistant turn end: [time unavailable]" would attribute a time to a
+      // turn whose clock or zone we could not read.
       // noWrap + truncate (UiTextProps:1419-1420, "Ends with an ellipsis when it does
       // not fit"; api.md:2214): the label is longer than the timestamp, so at narrow
       // widths the stamp clips instead of wrapping to a second line. Deliberate: we
@@ -366,9 +622,11 @@ module.exports = plugin.defineWindow((ctx) => {
   // way) - so the explicit Disconnect is determinism, not rescue: it closes the
   // window where a refresh could arrive at an already-withdrawn slot.
   // COST, accepted, stated honestly: Refresh() forces `render` for every footer of
-  // this slot on every Timeline.Changed fire, and render is not free - it re-runs
-  // the turn scan (Timeline.Turns(), twice on the specified -> active fallback
-  // path). What the memo skips is the `build`, not the render; the promise at :430
+  // this slot on every Timeline.Changed fire, and render is not free - since 0.2.3
+  // it consults the verdict cache, and only a turn whose walk is still PENDING
+  // touches the host: one Server.Resource call, host-cached at version 0 and
+  // synchronous (:9856-9862). Settled verdicts make no host call at all. What the
+  // memo skips is the `build`, not the render; the promise at :430
   // is exactly "An unchanged frame costs no script call", and the frame is what the
   // build returns. So this is bounded and loop-free - render is a pure read, it
   // never mutates the turn list, so a refresh cannot schedule another refresh - but
