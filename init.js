@@ -52,6 +52,12 @@ const network = require("./clock")
 const SLOT_ORDER = 100
 
 module.exports = plugin.defineWindow((ctx) => {
+  // Options are read ONCE, here, at setup. A change to this plugin's `options` in
+  // opencode.json does reach the app's own server promptly, but the WINDOW half
+  // re-reads them only when the host re-creates the half - Settings > Extensions >
+  // Plugins > Reload, or an app restart. Measured on 1.1.1 (2026-12-17): the server
+  // held the new value while this half kept rendering with the old reader. So an
+  // option edit needs a Reload to take effect; nothing here is reactive.
   const options = ctx.options || {}
 
   const rawFormat = typeof options.format === "string" ? options.format.trim() : ""
@@ -62,7 +68,11 @@ module.exports = plugin.defineWindow((ctx) => {
   // so every zone verdict comes from resolveZone: an unsupported name or a missing
   // host offset becomes the loud marker, never a quiet re-render in another zone.
   // An explicit "" is a config mistake and is treated as unsupported, not "local".
-  const timezone = typeof options.timezone === "string" ? options.timezone : "local"
+  // The timezone option as the user wrote it. An ABSENT option means "local";
+  // anything the user actually wrote is handed to resolveZone verbatim - including
+  // a number or a typo like "PST" - so it refuses loudly instead of being quietly
+  // reinterpreted as some other zone. init never passes undefined.
+  const timezone = options.timezone === undefined ? "local" : options.timezone
 
   // The host's zone, queried per instant. `UtcOffset(ms)` is "The local time zone's
   // offset from UTC in seconds, at that time" (opencode.d.ts:10269-10270;
@@ -79,43 +89,75 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   const zoneAt = (instantMs) => (System && System.UtcOffset ? System.UtcOffset(instantMs) : undefined)
 
-  // SELF-CHECK, once, so this bug class cannot hide again: the offset we derived
-  // must agree with how the host renders its own zone. `I18n.Date(ms, style)` is
-  // "The moment `ms` … in local time, in `style`" (opencode.d.ts:10826-10827) and
-  // "timeZone" is a DateStyle member (:259) - the same host formatter the app uses
-  // for its "Today, 10:05 AM" row. Agreement is logged; disagreement STOPS
-  // rendering (marker) rather than print a plausible wrong hour.
+  // SELF-CHECK, once, so this bug class cannot hide again. One line, three fields:
+  // what the RUNTIME claims its zone is, what we derived from the host, and how the
+  // host renders its own zone.
+  //   - `Date.prototype.getTimezoneOffset()` is declared in the sandbox - "Gets the
+  //     difference in minutes between Universal Coordinated Time (UTC) and the time
+  //     on the local computer." (psychoscript.d.ts:2469) - and unlike toString it
+  //     carries no "Psychoscript difference" caveat, which is what made it look
+  //     trustworthy. The sandbox has no host zone to report (:326, :2420), so when it
+  //     answers 0 while the host answers something else, that is today's bug
+  //     signature; the warn says so plainly.
+  //   - `I18n.Date(ms, style)` is "The moment `ms` … in local time, in `style`"
+  //     (opencode.d.ts:10826-10827), "timeZone" is a DateStyle member (:259), and the
+  //     renderer emits `GMT-7`-style offsets (opencode-i18n/src/date.rs:226) - the
+  //     same path behind the app's own "Today, 10:05 AM" row.
+  // DIAGNOSTIC ONLY, deliberately: the render path stays System.UtcOffset + UTC
+  // getters, and the disagreement gate stays between the derived offset and I18n.
+  // getTimezoneOffset is never consulted for a stamp; it is a witness, not an input.
   let zoneTrusted = true
   const nowMs = () => (System && System.Now ? System.Now() : Date.now())
+  const sandboxClaim = () => {
+    try {
+      const probe = new Date(nowMs())
+      return typeof probe.getTimezoneOffset === "function" ? probe.getTimezoneOffset() : null
+    } catch (error) {
+      return null
+    }
+  }
+  const warnIfSandboxClaimsUtc = (claim, derived) => {
+    if (claim === 0 && derived !== 0) {
+      console.warn(
+        "[timeline-timestamps] the plugin runtime reports UTC (getTimezoneOffset 0) while the host is " +
+          core.offsetToText(derived) + "; rendering from the host's System.UtcOffset value instead",
+      )
+    }
+  }
   try {
     const I18n = ctx.GetService("I18n")
     const derived = zoneAt(nowMs())
+    const claim = sandboxClaim()
     if (typeof derived !== "number" || !Number.isFinite(derived)) {
-      console.info("[timeline-timestamps] local zone offset: unavailable from the host")
+      console.info("[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: unavailable from the host")
     } else {
       const check = core.checkZoneAgreement(derived, I18n && I18n.Date ? I18n.Date(nowMs(), "timeZone") : "")
       if (check.parsed && check.ok === false) {
         zoneTrusted = false
         console.error(
-          "[timeline-timestamps] zone disagreement: derived " + check.derived.text + " but the host renders \"" +
-            check.host + "\"; stamps show " + core.MISSING + " until this is resolved",
+          "[timeline-timestamps] zone disagreement - runtime TZ claim: " + claim + " | derived local offset: " +
+            check.derived.text + " | host I18n: " + check.host + "; stamps show " + core.MISSING + " until this is resolved",
         )
       } else if (check.parsed) {
-        console.info("[timeline-timestamps] local zone offset: " + check.derived.text + " (host I18n: " + check.host + ")")
+        console.info("[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + check.derived.text + " | host I18n: " + check.host)
+        warnIfSandboxClaimsUtc(claim, derived)
       } else {
-        // The host string was unreadable, so the check has no verdict - it must
-        // not veto stamps it cannot judge. The offset itself still came from the
-        // host, which is the thing that matters.
-        console.info("[timeline-timestamps] local zone offset: " + check.derived.text + " (host I18n rendering unreadable, agreement check skipped)")
+        // The host string was unreadable, so the check has no verdict - it must not
+        // veto stamps it cannot judge. The offset itself still came from the host.
+        console.info("[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + check.derived.text + " | host I18n: unreadable, agreement check skipped")
+        warnIfSandboxClaimsUtc(claim, derived)
       }
     }
   } catch (error) {
     // No I18n is not a reason to refuse stamps - the offset came from System.
     // Degrade the check to logging the derived offset, and say that out loud.
+    const degraded = zoneAt(nowMs())
+    const claim = sandboxClaim()
     console.info(
-      "[timeline-timestamps] local zone offset: " + core.offsetToText(zoneAt(nowMs())) +
-        " (I18n unavailable, agreement check skipped: " + String((error && error.message) || error) + ")",
+      "[timeline-timestamps] runtime TZ claim: " + claim + " | derived local offset: " + core.offsetToText(degraded) +
+        " | host I18n: unavailable, agreement check skipped (" + String((error && error.message) || error) + ")",
     )
+    if (typeof degraded === "number") warnIfSandboxClaimsUtc(claim, degraded)
   }
 
   // A service this half cannot live without is logged once, at setup, never per
@@ -212,8 +254,11 @@ module.exports = plugin.defineWindow((ctx) => {
           zoneAt, // host UtcOffset at the stamped instant -> DST-correct historical stamps
         })
       : { kind: "unavailable", ms: 0, version: "zone-disagreement" }
-    // A zone that cannot be resolved is announced once, not per footer per render.
-    if (decided.zone && !zoneLogged) {
+    // A zone that CANNOT be resolved is announced once, not per footer per render.
+    // Note the guard is on the failure kind, not on `decided.zone` being present:
+    // a successful stamp also carries its resolved zone, and logging that would
+    // print "timezone not supported" on a perfectly healthy install.
+    if (decided.kind === "unavailable" && decided.zone && decided.zone.kind !== "zone" && !zoneLogged) {
       zoneLogged = true
       console.error(core.zoneErrorText(decided.zone))
     }

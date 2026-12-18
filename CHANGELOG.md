@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.2.1 - 2026-12-17
+
+### Fixed — stamps showed UTC to a local-time user
+A Pacific (UTC-8) user's 19:51 turn rendered as `[12-16 3:51 AM]`: the instant
+`03:51 UTC` was read through script-side `getHours()`, which in this runtime reads
+a zone that is UTC. The cause is the sandbox, not the arithmetic —
+*"Psychoscript does not expose a global Intl"*
+(`packages/cli-rs/crates/plugin/src/script/psychoscript.d.ts:326` at `v2.6.3`), and
+`Date`'s string form is *"a deterministic ISO string rather than a host
+locale/timezone string"* (`:2420`). So `timezone: "local"` had no host zone to read,
+and `timezone: "America/Denver"` threw inside `Intl.DateTimeFormat`, whose `catch`
+fell back to `local` — a second silent wrong time stacked on the first.
+
+`resolveZone(spec, instantMs, zoneAt)` replaces both paths: every zone is now an
+offset in **seconds** applied to the instant, then read with UTC getters.
+`System.UtcOffset(ms)` ("The local time zone's offset from UTC in seconds, at that
+time", `opencode.d.ts:10269-10270`, `api.md:407`) supplies it per stamp, so DST is
+correct for historical stamps without a table. Ordering is fixed:
+`stampedMs = turnMs + clockOffset`, then `+ zoneOffset`, never one mixed figure, and
+the memo version carries both so a fresh calibration or a DST crossing rebuilds.
+
+### Removed — `timezone` no longer accepts IANA zone names
+`"America/Denver"`, `"Etc/GMT+5"`, `"UTC+8"`, `"GMT-8"`, `"-480"`, `"+0800"`,
+`"PST"`, an empty value, a non-string: all now render the loud
+`[time unavailable]` and log one `console.error` naming the reason, the
+`psychoscript.d.ts:326` citation and the supported set. Accepted values are
+`"local"`, `"UTC"`, and `±HH:MM`. They are refused rather than reinterpreted
+because the bug being fixed was precisely a silent substitution of another zone;
+`partsReader → null → fall back to local` is deleted, not merely unreachable.
+
+### Added — self-check, so the class cannot hide again
+At setup one diagnostic line reports three fields: what the runtime claims its zone
+is (`Date.prototype.getTimezoneOffset()`, declared at `psychoscript.d.ts:2469` with
+no sandbox caveat, which is what made it look trustworthy), what was derived from the
+host, and how the host renders its own zone —
+`runtime TZ claim: 480 | derived local offset: -08:00 | host I18n: GMT-8`. The
+witness is `I18n.Date(ms, "timeZone")`, and
+`packages/desktop/crates/opencode-i18n/src/date.rs:226` shows that renderer emits
+`GMT+0` / `GMT-7` / `GMT+5:30`. If the sandbox answers 0 while the host answers
+non-zero — today's bug signature — one `console.warn` says the runtime reports UTC
+and that the host's `System.UtcOffset` is being used instead. The claim is a witness
+only: nothing in the render path reads it. Agreement logs once; disagreement logs an
+error and switches to the marker instead of printing a plausible hour. With no
+`I18n` acquirable the check degrades to logging what it has and says so.
+
+### Changed — tests re-anchored, and what that deleted (named, not silent)
+- **Legacy-parity sweep re-anchored.** Its baseline was `formatStampLegacy`, which
+  read the *script's* local zone — the very mechanism falsified above, so carrying
+  it would have pinned the bug into the suite. It is replaced by a 2000-epoch
+  host-offset sweep against an expected string computed independently in the test.
+- **Deleted outright**: `legacy parity` (2000 assertions, replaced as above);
+  `edge h=… legacy` (8) — same baseline; `Denver winter (MST)`,
+  `Denver summer (MT)`, `Etc/GMT+5 inverted sign (UTC-5)`, `Kolkata compact`,
+  `Kolkata iso` (5) — they asserted a capability the runtime does not have;
+  `empty spec -> local reader` and `local reader parts` (2) — replaced by
+  "empty refuses" and "local-via-host equals the shifted UTC read".
+- **Carried unchanged**: fixed-offset maths and its gate rejections, UTC/utc
+  equivalence, token-pattern literals, every `toEpoch`/`parseTimePayload` shape, the
+  whole network-clock state machine, the footer branches, the `sessionId` fallback,
+  F1's `Timeline.Changed → Refresh`, the model-blind audit and its positive control.
+- **New**: DST per-instant (winter/summer differ by an hour; a pair straddling the
+  switch lands on the right side), the rejection vocabulary end-to-end, `local`
+  rendering `01:40` for a `09:40 UTC` turn at −08:00, self-check agreement and
+  disagreement, clock-then-zone ordering with version sensitivity, and a `ZONE-SAFE`
+  sweep proving no local getter or `Intl` use survives — itself proved by injected
+  fixtures before its zero counts.
+
+### Measured today, and what it changed in this repo (DONE-CHANGED)
+- **Options do not hot-apply to the window half.** The server held the new
+  `timezone` while the open window kept the old reader; `POST /api/location/reload`
+  returned 204 and changed `data.revision` with `options` unchanged. So the
+  falsified "the host reloads the plugin when the options change" comment is
+  rewritten to the truth, README gained a Reload instruction, and `revision` is
+  documented as not a content fingerprint. Marked as measured-at-1.1.1, since no
+  upstream doc states it.
+- **The rendered stamps were read from the accessibility tree** (`[12-18 12:48 AM]`,
+  `[12-18 3:52 AM]` where `local`/`-08:00` both require `[12-17 7:52 PM]`), which is
+  what turned "probably a zone bug" into a located failure in the reader, not the
+  parser.
+- **The parser's vocabulary is now documented as measured** (sign required, hour
+  0–14, colon, two-digit minutes), which is why README lists the rejected forms
+  explicitly instead of saying "a fixed offset".
+
 ## 0.2.0 - 2026-12-17
 
 Ported the GUI half to OpenCode Desktop 1.1.1 / CLI 2.6.3 — **plugin contract

@@ -9,8 +9,15 @@
 // would not hand out throws, so an accidental `solid-js`/`@opencode/plugin/gui`
 // import fails here instead of shipping.
 //
-// Sections 1-13 are carried from the 0.1.0 harness (bundle -> files); 14-17 are
-// new for the footer port. See CHANGELOG for what was NOT carried and why.
+// Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
+// 16i-16m/18 are the 0.2.1 timezone fix. SIZE: this file is ~780 lines, over the
+// fleet's 450 target and approaching the 900 split threshold. It stays whole on
+// purpose, and the reason is the fleet's own trap: "green over an unnamed subset".
+// The runner is one command printing one PASS line, and `n` is the assertion count;
+// splitting the suites across modules makes a silently-unloaded file look like a
+// smaller pass. If it is split, do it with the count pinned (4234 at this commit)
+// and assert the sum, not just green. Seam, when that happens: test/harness.cjs
+// (loadCjs/assert/quiet/helpers), core legs 1-10 and 18, host legs 11-17.
 const fs = require("fs")
 const path = require("path")
 
@@ -52,54 +59,85 @@ function assert(cond, name) {
   if (!cond) fails.push(name)
 }
 const quiet = async (fn) => {
-  const real = { log: console.log, info: console.info, error: console.error }
+  const real = { log: console.log, info: console.info, warn: console.warn, error: console.error }
   const lines = []
-  console.log = console.info = console.error = (...args) => lines.push(args.map(String).join(" "))
+  // warn is captured too: the sandbox-UTC diagnostic is a warn, and a log level the
+  // harness let through would print during a green run and train everyone to ignore
+  // the noise.
+  console.log = console.info = console.warn = console.error = (...args) => lines.push(args.map(String).join(" "))
   try {
     return { result: await fn(), lines }
   } finally {
     console.log = real.log
     console.info = real.info
+    console.warn = real.warn
     console.error = real.error
   }
 }
 
-// Legacy formatStamp, verbatim from commit 9d5f848:gui-experimental.cjs
-// (pre-options state). LEGACY PARITY below is the load-bearing claim: the
-// default output must remain byte-identical to this function's.
-function formatStampLegacy(ms) {
-  const d = new Date(ms)
+// 0.2.1 RE-ANCHOR of the parity baseline. The old sweep compared against
+// formatStampLegacy, whose baseline was the SCRIPT's local zone - exactly the
+// thing the plugin runtime does not have ("Psychoscript does not expose a global
+// Intl", packages/cli-rs/crates/plugin/src/script/psychoscript.d.ts:326 at v2.6.3;
+// Date.toString is host-timezone-free, :2420). Carrying that baseline would have
+// pinned the bug into the suite. The sweep now pins the arithmetic against an
+// EXPLICIT host offset, and the expected string is computed here by the test's own
+// UTC-getter math, so a wrong core cannot agree with itself. The deleted legacy
+// assertions are listed in CHANGELOG.
+const HOST_OFFSET_SEC = -28800 // the fake host's zone: UTC-8, no DST (the owner's case)
+const hostOffsetAt = () => HOST_OFFSET_SEC
+const zeroOffsetAt = () => 0
+const utcRead = (ms) => core.utcParts(new Date(ms))
+
+// Independent renderer for the expected string. Deliberately duplicates no
+// stamp-core code path: its own pad, its own getUTC* reads, its own token pass.
+function expectStampAtOffset(ms, offsetSec, pattern) {
+  const d = new Date(ms + offsetSec * 1000)
   if (Number.isNaN(d.getTime())) return undefined
-  const month = String(d.getMonth() + 1).padStart(2, "0")
-  const day = String(d.getDate()).padStart(2, "0")
-  const hour = d.getHours()
+  const p = (v) => String(v).padStart(2, "0")
+  const hour = d.getUTCHours()
   const hour12 = hour % 12 || 12
-  const minute = String(d.getMinutes()).padStart(2, "0")
-  return `[${month}-${day} ${hour12}:${minute} ${hour < 12 ? "AM" : "PM"}]`
+  const parts = {
+    YYYY: String(d.getUTCFullYear()),
+    MM: p(d.getUTCMonth() + 1),
+    DD: p(d.getUTCDate()),
+    HH: p(hour),
+    h: String(hour12),
+    hh: p(hour12),
+    mm: p(d.getUTCMinutes()),
+    ss: p(d.getUTCSeconds()),
+    A: hour < 12 ? "AM" : "PM",
+  }
+  return pattern.replace(/YYYY|MM|DD|HH|hh|h|mm|ss|A/g, (token) => (parts[token] === undefined ? "?" : parts[token]))
 }
 
 const compact = (reader, ms) => core.renderStamp(core.PRESETS.compact, reader(ms))
 
-// 1. Legacy parity: compact preset vs the legacy function. 2000 LCG-seeded
-// epochs in 2001..2031, local-zone readers on both sides (machine-independent).
+// 1. Host-offset parity: the compact preset must equal the independently computed
+// wall clock at a fixed -08:00 host offset. 2000 LCG-seeded epochs in 2001..2031.
 let lcg = 123456789
 const start = Date.UTC(2001, 0, 1)
 const span = Date.UTC(2031, 11, 31) - start
 for (let i = 0; i < 2000; i++) {
   lcg = (lcg * 1103515245 + 12379) & 0x7fffffff
   const ms = start + (lcg % span)
-  const parts = core.partsOf(new Date(ms), false)
-  assert(core.renderStamp(core.PRESETS.compact, parts) === formatStampLegacy(ms), `legacy parity @${ms}`)
+  const decided = core.decideStamp({ turnMs: ms, completed: true, offset: 0, timezone: "local", zoneAt: hostOffsetAt })
+  assert(decided.kind === "stamp", `parity: host zone resolved @${ms}`)
+  assert(
+    core.formatWith(core.PRESETS.compact, utcRead, decided.ms) === expectStampAtOffset(ms, HOST_OFFSET_SEC, core.PRESETS.compact),
+    `host-offset parity @${ms}`,
+  )
 }
 
-// 1b. Midnight/noon edges: local hours 0/11/12/13 -> 12 AM / 11 AM / 12 PM / 1 PM
-// expected behavior, checked on BOTH sides, at two days.
+// 1b. Midnight/noon edges: local hours 0/11/12/13 -> 12 AM / 11 AM / 12 PM / 1 PM.
+// Instants are built with Date.UTC at a ZERO host offset, so "local" is UTC and the
+// expected string is a literal - no dependence on the machine running the test.
 for (const [h, m, expected] of [[0, 37, "12:37 AM]"], [11, 4, "11:04 AM]"], [12, 15, "12:15 PM]"], [13, 26, "1:26 PM]"]]) {
   for (const day of [15, 16]) {
-    const ms = new Date(2026, 9, day, h, m, 0, 0).getTime()
-    const parts = core.partsOf(new Date(ms), false)
-    assert(core.renderStamp(core.PRESETS.compact, parts).endsWith(expected), `edge h=${h} day=${day} new`)
-    assert(formatStampLegacy(ms).endsWith(expected), `edge h=${h} day=${day} legacy`)
+    const ms = Date.UTC(2026, 9, day, h, m, 0, 0)
+    const decided = core.decideStamp({ turnMs: ms, completed: true, offset: 0, timezone: "local", zoneAt: zeroOffsetAt })
+    assert(core.formatWith(core.PRESETS.compact, utcRead, decided.ms).endsWith(expected), `edge h=${h} day=${day} local-via-host`)
+    assert(core.formatWith(core.PRESETS.compact, core.partsReader("UTC"), ms).endsWith(expected), `edge h=${h} day=${day} explicit UTC`)
   }
 }
 
@@ -119,6 +157,20 @@ assert(compact(core.partsReader("+05:30"), noon) === "[01-15 5:30 PM]", "offset 
 assert(compact(core.partsReader("-08:00"), noon) === "[01-15 4:00 AM]", "offset -08:00")
 assert(compact(core.partsReader("+14:00"), noon) === "[01-16 2:00 AM]", "offset +14:00 date roll")
 
+// 3b. Fixed-offset regression - the branch the owner relies on tonight. Output must
+// match 535e733 exactly and must NOT be perturbed by whatever the host zone is:
+// resolveZone's fixed branch never consults the host bridge.
+for (const hostBridge of [() => -28800, () => 0, () => 45900]) {
+  assert(core.formatWith(core.PRESETS.compact, core.partsReader("-08:00", hostBridge), noon) === "[01-15 4:00 AM]", "fixed -08:00 is immune to the host zone")
+  assert(core.formatWith(core.PRESETS.compact, core.partsReader("+05:30", hostBridge), noon) === "[01-15 5:30 PM]", "fixed +05:30 is immune to the host zone")
+  assert(core.formatWith(core.PRESETS.compact, core.partsReader("-8:00", hostBridge), noon) === "[01-15 4:00 AM]", "single-digit hour form -8:00 accepted")
+}
+assert(core.partsReader("+0:00", () => -28800) !== null, "+0:00 is a valid fixed offset")
+assert(core.partsReader("+0800") === null, "+0800 (no colon) is rejected, not guessed")
+assert(core.partsReader("-8:0") === null, "-8:0 (one-digit minutes) is rejected")
+assert(core.partsReader("PST") === null, "abbreviations are rejected, never looked up")
+assert(core.resolveZone("-08:00", noon, () => { throw new Error("must not be consulted") }).offsetSec === -28800, "a fixed offset never asks the host")
+
 // 4. "UTC" / "utc" readers equal the "+00:00" reader on the same epochs.
 const utcA = core.partsReader("UTC")
 const utcB = core.partsReader("utc")
@@ -127,27 +179,65 @@ for (const ms of [noon, epoch, Date.UTC(1999, 5, 6, 7, 8, 9)]) {
   assert(JSON.stringify(utcA(ms)) === JSON.stringify(utc(ms)), `UTC reader == +00:00 @${ms}`)
 }
 
-// 5. IANA zones go through Intl: the zone database owns DST and Etc/GMT.
-const den = core.partsReader("America/Denver")
-assert(compact(den, Date.UTC(2026, 0, 15, 12, 0, 0)) === "[01-15 5:00 AM]", "Denver winter (MST)")
-assert(compact(den, Date.UTC(2026, 6, 15, 12, 0, 0)) === "[07-15 6:00 AM]", "Denver summer (MDT, DST)")
-assert(compact(core.partsReader("Etc/GMT+5"), noon) === "[01-15 7:00 AM]", "Etc/GMT+5 inverted sign (UTC-5)")
-const kolkata = core.partsReader("Asia/Kolkata")
-const kolkataNow = Date.parse("2026-11-25T17:55:06.898Z")
-assert(compact(kolkata, kolkataNow) === "[11-25 11:25 PM]", "Kolkata compact")
-assert(core.renderStamp(core.PRESETS.iso, kolkata(kolkataNow)) === "[2026-11-25 23:25:06]", "Kolkata iso")
+// 5. NAMED ZONES ARE REMOVED. 0.1.0/0.2.0 resolved these through Intl.DateTimeFormat,
+// which this runtime does not have, and the catch turned the failure into "local" =
+// UTC. The old assertions (Denver winter/summer, the Etc/GMT+5 sign inversion,
+// Kolkata compact + iso) are deleted, not carried: they asserted a capability the
+// plugin never had at runtime. What replaces them is 5b - every named form must
+// refuse, and must refuse loudly.
+//
+// 5b. Unsupported zone forms -> tagged failure, no reader, no silent local.
+for (const spec of ["America/Denver", "Etc/GMT+5", "UTC+8", "UTC-8", "-480", "GMT-8", "Not/AZone", "Asia/Kolkata", "", 5, null]) {
+  const zone = core.resolveZone(spec, noon, hostOffsetAt)
+  assert(zone.kind === "unsupported", `named/invalid zone refused: ${JSON.stringify(spec)}`)
+  assert(core.partsReader(spec, hostOffsetAt) === null, `named/invalid zone has no reader: ${JSON.stringify(spec)}`)
+  const decided = core.decideStamp({ turnMs: noon, completed: true, offset: 0, timezone: spec, zoneAt: hostOffsetAt })
+  assert(decided.kind === "unavailable" && decided.ms === 0, `unsupported zone renders the marker, never a time: ${JSON.stringify(spec)}`)
+  assert(typeof decided.version === "string" && decided.version.indexOf("zone-") === 0, `marker version names the zone failure: ${JSON.stringify(spec)}`)
+}
+// The refusal sentence must carry the reason, the citation and the supported set,
+// because the 0.2.0 bug was a wrong time that said nothing.
+const denZone = core.resolveZone("America/Denver", noon, hostOffsetAt)
+const denText = core.zoneErrorText(denZone)
+assert(denText.includes('"America/Denver"') && denText.includes("psychoscript.d.ts:326"), "zone error names the spec and the no-Intl citation")
+assert(denText.includes('"local"') && denText.includes('"UTC"') && denText.includes('"-08:00"'), "zone error names the supported set")
+assert(core.zoneErrorText({ kind: "no-host", spec: "local" }).includes("System.UtcOffset"), "no-host error names the service that is missing")
+
+// 5c. DST is the HOST's, per stamp: the fake host answers -28800 in January and
+// -25200 in July, so the two stamps must differ by exactly one hour, and a stamp
+// pair straddling the switch must land on the correct side of it.
+const dstOffsetAt = (ms) => (new Date(ms).getUTCMonth() < 6 ? -28800 : -25200)
+const janStamp = core.decideStamp({ turnMs: Date.UTC(2026, 0, 15, 12, 0, 0), completed: true, offset: 0, timezone: "local", zoneAt: dstOffsetAt })
+const julStamp = core.decideStamp({ turnMs: Date.UTC(2026, 6, 15, 12, 0, 0), completed: true, offset: 0, timezone: "local", zoneAt: dstOffsetAt })
+assert(core.formatWith(core.PRESETS["time-only"], utcRead, janStamp.ms) === "[4:00 AM]", "DST: January stamp resolves to the -08:00 side")
+assert(core.formatWith(core.PRESETS["time-only"], utcRead, julStamp.ms) === "[5:00 AM]", "DST: July stamp resolves to the -07:00 side")
+assert(janStamp.version.endsWith("|z-28800") && julStamp.version.endsWith("|z-25200"), "DST: the memo version carries the per-instant zone offset")
+const switchAt = Date.UTC(2026, 2, 8, 9, 0, 0) // the fake host flips its answer here
+const beforeSwitch = core.decideStamp({ turnMs: switchAt - 60000, completed: true, offset: 0, timezone: "local", zoneAt: (ms) => (ms < switchAt ? -28800 : -25200) })
+const afterSwitch = core.decideStamp({ turnMs: switchAt + 60000, completed: true, offset: 0, timezone: "local", zoneAt: (ms) => (ms < switchAt ? -28800 : -25200) })
+assert(
+  afterSwitch.ms - beforeSwitch.ms === 3600000 + 120000,
+  "DST boundary: two instants one minute apart land one hour plus two minutes apart, i.e. on the right side of the switch",
+)
 
 // 6. Custom token patterns: literals pass through, unknown glyphs stay.
-const utcParts = core.partsOf(new Date(Date.UTC(2026, 10, 25, 17, 55, 6)), true)
+const utcParts = core.utcParts(new Date(Date.UTC(2026, 10, 25, 17, 55, 6)))
 assert(core.renderStamp("at HH:mm", utcParts) === "at 17:55", "token pattern literal + HH:mm")
 assert(core.renderStamp("x[YYYY]y", utcParts) === "x[2026]y", "unknown glyphs pass through")
 assert(core.renderStamp("H?", utcParts) === "H?", "unknown glyph unchanged")
 
-// 7. Invalid timezone -> null (setup falls back to local); empty/undefined -> local.
-assert(core.partsReader("Not/AZone") === null, "invalid zone -> null")
-assert(typeof core.partsReader("") === "function", "empty spec -> local reader")
-assert(typeof core.partsReader(undefined) === "function", "undefined spec -> local reader")
-assert(JSON.stringify(core.partsReader("")(noon)) === JSON.stringify(core.partsOf(new Date(noon), false)), "local reader parts")
+// 7. Zone resolution contracts. `undefined` (the option absent) means the caller
+// engages no zone system and shifts by 0 - init always passes a string, so this is
+// the pure-API path only. An explicit "" is a config mistake and REFUSES.
+assert(core.partsReader("Not/AZone") === null, "invalid zone -> null reader")
+assert(core.partsReader("") === null, "empty spec -> refused, NOT local")
+assert(typeof core.partsReader(undefined) === "function", "undefined spec (option absent) -> zero-shift reader")
+assert(core.partsReader("local") === null, '"local" with no host bridge -> null, never a script-side guess')
+assert(typeof core.partsReader("local", hostOffsetAt) === "function", '"local" with a host bridge -> reader')
+assert(
+  JSON.stringify(core.partsReader("local", hostOffsetAt)(noon)) === JSON.stringify(core.utcParts(new Date(noon + HOST_OFFSET_SEC * 1000))),
+  "local-via-host parts equal the shifted UTC read",
+)
 
 // 8. parseTimePayload: every accepted payload shape.
 const apiBody = JSON.stringify({
@@ -183,6 +273,18 @@ assert(core.decideStamp({ turnMs: 5e12, completed: true, offset: undefined }).ki
 assert(core.decideStamp({ turnMs: 0, completed: true, offset: 0 }).version === "late", "decide: settled with no turn -> loud marker, version late")
 assert(core.decideStamp({ turnMs: NaN, completed: true, offset: 0 }).kind === "unavailable", "decide: NaN timestamp -> unavailable")
 assert(core.MISSING === "[time unavailable]", "MISSING text is the loud marker")
+
+// 9b. Ordering and version sensitivity. The network clock calibrates the INSTANT;
+// the zone shifts the READING. The two must never be folded into one figure.
+const ORDER_MS = 1000000
+const ordered = core.decideStamp({ turnMs: ORDER_MS, completed: true, offset: 6 * 3600000, timezone: "local", zoneAt: () => -28800 })
+assert(ordered.stampedMs === ORDER_MS + 6 * 3600000, "ordering: the clock offset is applied to the instant, first")
+assert(ordered.ms === ORDER_MS + 6 * 3600000 - 28800 * 1000, "ordering: then the zone shift produces the rendered instant")
+assert(ordered.version === ORDER_MS + "|21600000|z-28800", "version carries the clock offset AND the zone offset")
+const movedClock = core.decideStamp({ turnMs: ORDER_MS, completed: true, offset: 7 * 3600000, timezone: "local", zoneAt: () => -28800 })
+const movedZone = core.decideStamp({ turnMs: ORDER_MS, completed: true, offset: 6 * 3600000, timezone: "local", zoneAt: () => -25200 })
+assert(movedClock.version !== ordered.version, "a fresh calibration moves the version (the memo rebuilds)")
+assert(movedZone.version !== ordered.version, "a zone-offset change - a DST crossing - moves the version too")
 
 // 10. system source: no request, offset 0.
 const sys = clockModule.createClock({ source: "system" }, () => { throw new Error("no request in system mode") }, () => 5e12, { set: () => 1, clear: () => {} })
@@ -291,7 +393,24 @@ async function run() {
   // 16. init.js against a fake host: the slot it declares, and the three render
   // branches the footer state machine has. This is the port's real contract.
   const TURN_MS = Date.UTC(2026, 11, 17, 9, 40, 0)
+  // Services init legitimately acquires. System supplies the zone offset (and the
+  // instant the self-check runs against); I18n supplies the host's own rendering of
+  // its zone, which is what the self-check compares the derived offset with. A test
+  // removes one by passing it as null, and GetService then throws the way the host
+  // throws for a service that is not there.
+  // A fake America/Los_Angeles: -08:00 in winter, -07:00 from March through October.
+  // UtcOffset and the I18n rendering are derived from the SAME rule, so the
+  // self-check agrees unless a test deliberately lies about one of them.
+  const pacificOffset = (ms) => {
+    const month = new Date(ms).getUTCMonth()
+    return month >= 2 && month <= 9 ? -25200 : -28800
+  }
+  const baseServices = () => ({
+    System: { UtcOffset: (ms) => pacificOffset(ms), Now: () => Date.UTC(2026, 0, 15, 19, 51, 0) },
+    I18n: { Date: (ms, style) => (style === "timeZone" ? (pacificOffset(ms) === -25200 ? "GMT-7" : "GMT-8") : "") },
+  })
   const makeHost = (services) => {
+    const base = baseServices()
     const slots = []
     const teardown = []
     return {
@@ -300,8 +419,9 @@ async function run() {
       refreshes: 0,
       options: {},
       GetService: (name) => {
-        if (!services || !Object.prototype.hasOwnProperty.call(services, name)) throw new Error("no such service: " + name)
-        return services[name]
+        const value = Object.prototype.hasOwnProperty.call(services || {}, name) ? services[name] : base[name]
+        if (value === undefined || value === null) throw new Error("no such service: " + name)
+        return value
       },
       CreateSignal: () => ({ Connect() {}, Once() {}, Wait() {}, Fire() {}, Version: () => 0 }),
       AddSlot: (spec) => {
@@ -323,6 +443,22 @@ async function run() {
   })
   const stampOf = (node) => (node && node.children ? node.children[0] : undefined)
   const PROPS = { sessionId: "ses_1", messageId: "msg_a1", completed: true }
+  const TURNED = [{ id: "t1", messageId: "msg_a1", role: "assistant", text: "hi", timestamp: TURN_MS, steps: 1, completed: true }]
+  // A healthy setup logs its zone line, so "did it touch Http?" has to be asked of
+  // the Http lines rather than of the whole log.
+  const httpLines = (lines) => lines.filter((line) => line.includes("Http"))
+  // Complaint = a refusal or a disagreement, worded by core.zoneErrorText / the
+  // disagreement error. Deliberately NOT matched on the bare token "System.UtcOffset",
+  // because the sandbox-UTC diagnostic (a warn, legal on a healthy install) also
+  // names that service - matching it here would make 16l depend on the machine's zone.
+  const complaintLines = (lines) =>
+    lines.filter(
+      (line) =>
+        line.includes("is not supported") ||
+        line.includes("zone disagreement") ||
+        line.includes("needs the host System.UtcOffset service"),
+    )
+  const selfCheckLines = (lines) => lines.filter((line) => line.includes("runtime TZ claim:"))
 
   // 16a. A turn the timeline knows: one row, right-aligned, muted mono text.
   const host = makeHost({
@@ -426,7 +562,8 @@ async function run() {
     initModule.__setup(Object.assign(noHttpHost, { options: {} }))
     return stampOf(noHttpHost.slots[0].render(memoize(), PROPS)).content
   })
-  assert(noHttpReport.lines.length === 0, "F4: source system logs nothing, even with no Http service to find")
+  assert(httpLines(noHttpReport.lines).length === 0, "F4: source system never touches or mentions Http")
+  assert(complaintLines(noHttpReport.lines).length === 0, "F4: a healthy host zone raises no complaint")
   assert(noHttpReport.result === "[time unavailable]", "F4: a silent system install still renders the marker, not a guess")
 
   let idleFetches = 0
@@ -440,7 +577,7 @@ async function run() {
     return idleFetches
   })
   assert(idleReport.result === 0, "F4: source system never calls Http.FetchAsync")
-  assert(idleReport.lines.length === 0, "F2: source system is silent even when Http is present")
+  assert(httpLines(idleReport.lines).length === 0, "F2: source system says nothing about Http even when Http is present")
 
   // 16h (F1): Timeline.Changed drives Refresh, so a timestamp that arrives AFTER
   // the turn settled replaces the marker; Disposing releases the connection.
@@ -473,6 +610,99 @@ async function run() {
   assert(lateHost.teardown.length === 1, "F1: one teardown registered")
   await quiet(() => lateHost.teardown[0]())
   assert(dropped === 1, "F1: Disposing disconnects the Timeline.Changed connection")
+
+  // 16i. `local` with no System service: the marker + exactly one error naming the
+  // service. The pre-fix code rendered UTC here and called it local.
+  const noSys = makeHost({ Timeline: { Turns: () => TURNED }, System: null })
+  const noSysReport = await quiet(async () => {
+    initModule.__setup(noSys)
+    const first = stampOf(noSys.slots[0].render(memoize(), PROPS))
+    const second = stampOf(noSys.slots[0].render(memoize(), PROPS))
+    return [first.content, second.content, first.props.color]
+  })
+  assert(noSysReport.result[0] === "[time unavailable]" && noSysReport.result[1] === "[time unavailable]", "local without System.UtcOffset -> marker, never a UTC guess")
+  assert(noSysReport.result[2] === "status-warning", "the unresolved marker keeps the warning treatment")
+  assert(noSysReport.lines.filter((line) => line.includes("needs the host System.UtcOffset service")).length === 1, "the missing-offset error is logged once, not per footer")
+
+  // 16j. A named zone, end to end: marker + one error naming the spec, the no-Intl
+  // citation and the supported set.
+  const ianaHost = makeHost({ Timeline: { Turns: () => TURNED } })
+  const ianaReport = await quiet(async () => {
+    initModule.__setup(Object.assign(ianaHost, { options: { timezone: "America/Denver" } }))
+    return stampOf(ianaHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(ianaReport.result === "[time unavailable]", 'timezone "America/Denver" -> the loud marker, not a plausible hour')
+  const ianaError = ianaReport.lines.filter((line) => line.includes("America/Denver"))
+  assert(ianaError.length === 1, "an unsupported zone is announced once per setup")
+  assert(ianaError[0].includes("psychoscript.d.ts:326") && ianaError[0].includes('"-08:00"'), "and it names the reason, the citation and the fix")
+
+  // 16k. The self-check: the derived offset against the host's own rendering. On
+  // disagreement the plugin stops rendering rather than print a plausible wrong hour.
+  const lyingHost = makeHost({
+    Timeline: { Turns: () => TURNED },
+    System: { UtcOffset: () => -28800, Now: () => Date.UTC(2026, 0, 15, 19, 51, 0) },
+    I18n: { Date: () => "GMT-7" },
+  })
+  const lyingReport = await quiet(async () => {
+    initModule.__setup(lyingHost)
+    return stampOf(lyingHost.slots[0].render(memoize(), PROPS)).content
+  })
+  assert(lyingReport.result === "[time unavailable]", "self-check disagreement -> marker, not a plausible hour")
+  assert(lyingReport.lines.filter((line) => line.includes("disagreement")).length === 1, "the disagreement is reported once")
+
+  // 16l. The agreed path, and the bug's own numbers: TURN_MS is 09:40 UTC, so a
+  // UTC-8 host must read 01:40. 0.2.0 rendered 09:40 and labelled it local.
+  const localHost = makeHost({ Timeline: { Turns: () => TURNED } })
+  const localReport = await quiet(async () => {
+    initModule.__setup(Object.assign(localHost, { options: {} }))
+    const label = stampOf(localHost.slots[0].render(memoize(), PROPS))
+    return [label.content, label.props.color]
+  })
+  assert(localReport.result[0] === "[12-17 1:40 AM]", '"local" renders the host zone, not the UTC instant')
+  assert(localReport.result[1] === "text-weaker", "a resolved stamp keeps the muted treatment, not the warning")
+  assert(selfCheckLines(localReport.lines).length === 1, "the self-check emits exactly one diagnostic line per setup")
+  const triple = selfCheckLines(localReport.lines)[0] || ""
+  assert(
+    triple.includes("runtime TZ claim:") && triple.includes("derived local offset: -08:00") && triple.includes("host I18n: GMT-8"),
+    "the one diagnostic carries the runtime claim, the derived offset and the host rendering",
+  )
+  // A HEALTHY install must raise no complaint at all. This is the assertion that
+  // catches a zone error logged on the success path - which is a false alarm in a
+  // user's console, not a diagnostic.
+  assert(complaintLines(localReport.lines).length === 0, "a resolved zone produces no complaint lines")
+
+  // 16m. The rejection vocabulary, measured against the parser: each form must
+  // refuse loudly and none may produce a stamp.
+  for (const spec of ["-480", "UTC-8", "PST", "+0800", "-15:00", "Europe/Berlin", 42, null]) {
+    const rejectHost = makeHost({ Timeline: { Turns: () => TURNED } })
+    const rejectReport = await quiet(async () => {
+      initModule.__setup(Object.assign(rejectHost, { options: { timezone: spec } }))
+      return stampOf(rejectHost.slots[0].render(memoize(), PROPS)).content
+    })
+    assert(rejectReport.result === "[time unavailable]", "rejected zone form " + JSON.stringify(spec) + " -> the marker")
+    assert(complaintLines(rejectReport.lines).length === 1, "rejected zone form " + JSON.stringify(spec) + " -> exactly one error")
+  }
+
+  // 16n. The sandbox's own TZ claim is a witness, never an input. Force it to 0 -
+  // today's bug signature next to a host that is not UTC - and require the warning,
+  // while the stamp itself keeps coming from the host offset.
+  const realOffset = Date.prototype.getTimezoneOffset
+  const claimHost = makeHost({ Timeline: { Turns: () => TURNED } })
+  let claimReport = null
+  try {
+    Date.prototype.getTimezoneOffset = () => 0
+    claimReport = await quiet(async () => {
+      initModule.__setup(claimHost)
+      const label = stampOf(claimHost.slots[0].render(memoize(), PROPS))
+      return [label.content, label.props.color]
+    })
+  } finally {
+    Date.prototype.getTimezoneOffset = realOffset
+  }
+  assert(claimReport.lines.filter((line) => line.includes("runtime TZ claim: 0")).length === 1, "the diagnostic carries the runtime's own claim")
+  assert(claimReport.lines.filter((line) => line.includes("getTimezoneOffset 0")).length === 1, "a sandbox claiming UTC beside a non-UTC host warns exactly once")
+  assert(claimReport.result[0] === "[12-17 1:40 AM]", "the warn does not change the render - the host offset still decides")
+  assert(claimReport.result[1] === "text-weaker", "and the stamp is not demoted to the marker")
 
   // 17. MODEL-BLIND static audit, and its own positive control (F3, gate).
   // The real hook keys come in two shapes, so the audit has two classes.
@@ -554,6 +784,33 @@ async function run() {
   for (const hit of clean.hits) console.log(`HOOK HIT ${hit}`)
   assert(clean.findings === 0, "model-blind audit: zero host mutation hook identifiers in the four shipped files")
   console.log(`MODEL-BLIND: ${clean.findings} hook identifiers`)
+
+  // 18. ZONE-SAFE sweep. The 0.2.0 bug could only exist because a script-side local
+  // getter was reachable and its failure path fell back to it. Both must stay gone,
+  // so this is swept like the hook audit is - and, same discipline, the instrument
+  // is proved on an injected fixture before its zero is believed.
+  const LOCAL_GETTER = /\.get(Hours|Minutes|Seconds|Date|Month|FullYear)\(/
+  const INTL_USE = /\bIntl\s*[.{]/
+  function sweepZoneSafety(files) {
+    const hits = []
+    for (const file of files) {
+      file.text.split("\n").forEach((line, index) => {
+        if (line.trimStart().startsWith("//")) return // prose may name the API it forbids
+        if (LOCAL_GETTER.test(line) || INTL_USE.test(line)) hits.push(`${file.name}:${index + 1} ${line.trim()}`)
+      })
+    }
+    return hits
+  }
+  const zoneFiles = shipped.filter((file) => file.name === "stamp-core.js" || file.name === "init.js")
+  assert(zoneFiles.length === 2, "the zone-safety sweep sees stamp-core.js and init.js")
+  const seededSafety = sweepZoneSafety(zoneFiles.map((file) => (file.name === "stamp-core.js" ? { name: file.name, text: file.text + "\nconst bad = new Date(0).getHours()\n" } : file)))
+  assert(seededSafety.length === 1, "ZONE-SAFE control: the sweep FIRES on an injected script-side local getter")
+  const seededIntl = sweepZoneSafety(zoneFiles.map((file) => (file.name === "init.js" ? { name: file.name, text: file.text + "\nconst alsoBad = Intl.DateTimeFormat('en')\n" } : file)))
+  assert(seededIntl.length === 1, "ZONE-SAFE control: the sweep FIRES on an injected Intl use")
+  const cleanSafety = sweepZoneSafety(zoneFiles)
+  for (const hit of cleanSafety) console.log(`ZONE-SAFE HIT ${hit}`)
+  assert(cleanSafety.length === 0, "no script-side local getter and no Intl use survive in the shipped half")
+  console.log(`ZONE-SAFE: ${cleanSafety.length} local getters or Intl uses in the shipped half`)
 }
 
 run()
