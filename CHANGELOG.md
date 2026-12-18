@@ -29,8 +29,13 @@ the bundle was deleted rather than adapted.
 - `test/options.test.cjs` legs for: the three footer branches, the loud marker on
   `timestamp === 0` and on a missing turn, preset rendering for a fixed epoch,
   the `sessionId` specified→active fallback, the once-only error paths, the
-  capability-refusal hint, and a **MODEL-BLIND static audit** asserting zero host
-  mutation-hook identifiers in the shipped files.
+  capability-refusal hint, and a **MODEL-BLIND deny-list grep** over the four
+  shipped files: dotted hook ids at word boundaries, plus the bare keys `evaluate`
+  / `sdk` / `language` counted only inside a hooks-registration context, with a
+  standing positive control that must fire on an injected fixture before its zero
+  counts. It proves those four files register no hook under those names; it is a
+  grep over a named file list, not a proof that the model could not see a stamp by
+  some other route.
 - `docs/DECISIONS.md`.
 
 ### Removed
@@ -113,8 +118,8 @@ spot-checks). Fixed:
   is the declaration at `context.rs:50` with its doc sentence at `:49`. Per DOC-6,
   citations point at declarations.
 - **DOC-8** added the version mapping: Desktop 2.4.x → plugin 0.1.x (DOM
-  mechanism, stamps on user *and* assistant rows, preserved at tag `v0.1.0` = the
-  pre-port commit `c35ada8`); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
+  mechanism, stamps on user *and* assistant rows, preserved at the
+  pre-port commit `c35ada8`, carrying tag `v0.1.0` once this release ships it); Desktop 1.1.x / contract 1.21 → 0.2.x (footer slot,
   assistant turns only). Framed as a host-surface fact, not a regression, and with
   no upgrade path promised.
 

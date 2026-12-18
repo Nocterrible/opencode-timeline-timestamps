@@ -175,9 +175,15 @@ module.exports = plugin.defineWindow((ctx) => {
   // (opencode.ai/docs/build/plugins/gui; api.md:114 withdraws Add* handles the same
   // way) - so the explicit Disconnect is determinism, not rescue: it closes the
   // window where a refresh could arrive at an already-withdrawn slot.
-  // COST, accepted: one timeline change re-renders every footer of this slot.
-  // Bounded because an unchanged memo is a no-op - "An unchanged frame costs no
-  // script call" (:430). No timer, no polling.
+  // COST, accepted, stated honestly: Refresh() forces `render` for every footer of
+  // this slot on every Timeline.Changed fire, and render is not free - it re-runs
+  // the turn scan (Timeline.Turns(), twice on the specified -> active fallback
+  // path). What the memo skips is the `build`, not the render; the promise at :430
+  // is exactly "An unchanged frame costs no script call", and the frame is what the
+  // build returns. So this is bounded and loop-free - render is a pure read, it
+  // never mutates the turn list, so a refresh cannot schedule another refresh - but
+  // it is NOT zero work. Accepted because timeline changes are turn-granular (a turn
+  // starting or settling), not frame-granular. No timer, no polling.
   const timelineChanged =
     Timeline && Timeline.Changed
       ? Timeline.Changed.Connect(() => {
