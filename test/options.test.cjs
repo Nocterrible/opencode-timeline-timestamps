@@ -12,7 +12,7 @@
 // Sections 1-13 carried from 0.1.0; 14-17 from the 0.2.0 footer port; 3b/5b/5c/9b/
 // 16i-16m/18 are the 0.2.1 timezone fix; 19 is the 0.2.2 alignment sweep; 20 is the
 // 0.2.2 attribution label; 21 is the 0.2.3 turn-end rule.
-// SIZE - 1487 lines: more than double the fleet's 450 target and past the ~900
+// SIZE - 1552 lines: more than double the fleet's 450 target and past the ~900
 // split threshold, so this is the required justification, not a silent number. It
 // grew by section 21 (0.2.3's graded rule legs, +367 lines) and the same reasoning
 // that keeps sections 1-20 in one file keeps 21 here - see the sentence below. It
@@ -23,7 +23,7 @@
 // at this seam: test/harness.cjs (loadCjs/assert/quiet/sweeps/helpers), core legs 1-10,
 // static sweep 18, host legs 11-17 and 19-20; split against a pinned count and assert
 // the pinned number, not merely that the run is green.
-// Pinned count: 4363. If you add or remove an assertion, change this number in the
+// Pinned count: 4376. If you add or remove an assertion, change this number in the
 // same commit - the header and the printed PASS must agree.
 const fs = require("fs")
 const path = require("path")
@@ -1382,6 +1382,29 @@ async function run() {
     return stampOf(encLiarHost.slots[0].render(memoize(), PROPS)).content
   })
   assert(encLiarRun.result === "assistant turn end: 12-17 9:40 AM", "enc 13: a non-string EncodeUri answer is discarded silently - the pure encoder produced the path")
+  // CESU-8 DIVERGENCE, pinned in code so it is not rediscovered as a bug: above
+  // the BMP this fallback emits one %XX triplet per UTF-16 code unit (CESU-8),
+  // for WELL-FORMED PAIRS included, where the JS global emits a single correct
+  // 4-byte sequence (or throws on a lone surrogate). Byte-exact `===` on purpose
+  // - a `contains` leg would not see a swapped triplet. Behaviour is unchanged
+  // by design: total beats exact, and every input this fallback is handed on the
+  // wire (session id, opaque cursor token) is ASCII.
+  assert(
+    turnEnd.percentEncode("\u{1F600}") === "%ED%A0%BD%ED%B8%80",
+    "enc 14: U+1F600 encodes CESU-8-style as a code-unit triplet pair, not the global's 4-byte %F0%9F%98%80",
+  )
+  assert(
+    turnEnd.percentEncode("\u{10000}") === "%ED%A0%80%ED%B0%80",
+    "enc 15: U+10000, the first astral code point, encodes the same way",
+  )
+  assert(
+    turnEnd.percentEncode("\u{10FFFF}") === "%ED%AF%BF%ED%BF%BF",
+    "enc 16: U+10FFFF, the last, encodes the same way - the class is 4-byte characters, not strays",
+  )
+  assert(
+    turnEnd.percentEncode("\uD83D") === "%ED%A0%BD" && turnEnd.percentEncode("\uDE00") === "%ED%B8%80",
+    "enc 17: a lone high and a lone low surrogate each yield one triplet and never a throw, where the global raises URIError",
+  )
 
   // 21.14 (F5): Server absent (GetService throws): blank footer, the cause
   // named exactly once across renders, no-server verdict cached so the second
@@ -1442,34 +1465,77 @@ async function run() {
   assert(sessLazyRun.result === "assistant turn end: 12-17 9:40 AM", "sessless: with props.sessionId present, a missing Sessions changes NOTHING - the footer stamps")
   assert(sessLazyRun.lines.filter((line) => line.includes("Sessions")).length === 0, "sessless: lazy proved - no Sessions acquisition was even attempted when the prop was supplied")
 
-  // 22. CITATION DRIFT GUARD (gate F2/F3, written LAST, against the frozen
-  // docs state of commit 7a5751f). This wave produced four stale citations of
-  // its own - docs moved under the comments that cited them - so the citing
-  // lines are now re-read from disk every run and must still contain the
-  // marker that was there when each citation was anchored. SCOPE, stated
-  // honestly: this guards the five citations THIS WAVE introduced (the
-  // render-safety law, the 256-entry cache-wipe fact, the console-only-channel
-  // fact, and the fixture-provenance records), NOT every citation in the repo;
-  // green here means this wave's own citations have not drifted, nothing more.
+  // 22. CITATION DRIFT GUARD (gate F2/F3; TWO-DIRECTIONAL since the re-gate,
+  // re-anchored against the docs state of the re-gate fix commit). This wave
+  // produced stale citations of its own - docs moved under the comments that
+  // cited them - so every registered citation is re-read from disk each run in
+  // both directions:
+  //   cited side:  the cited line still carries the marker that was there when
+  //     the citation was anchored (the doc moved under the citation);
+  //   citing side: the citing line still contains the `file:NNN` reference it is
+  //     registered as (the citing file repointed while the doc line kept its
+  //     marker - the hole the re-gate fell into, and the shape the
+  //     README -> turn-end row-cap citation slipped through).
+  // SCOPE, stated honestly: this guards ONLY the citations registered in the
+  // table below - this wave's set plus the row the re-gate registered when it
+  // fixed it. A citation that is ADDED and never registered cannot be caught by
+  // a table of registered ones, and this guard does not pretend otherwise; green
+  // here means the registered pairs have not drifted, nothing more.
+  // Coordinates live in the data and are printed by interpolation, never baked
+  // into an assertion name, so the anti-stale guard mints no stale names of its
+  // own; the names below name FILES.
   const citedDoc = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split(/\r?\n/)
-  const readmeLines = citedDoc("README.md")
-  const changelogLines = citedDoc("CHANGELOG.md")
-  const citedAt = (lines, oneBased, marker, citation) => {
-    const line = lines[oneBased - 1] || ""
-    assert(line.includes(marker), `citation guard: ${citation} must still read "${marker}" at :${oneBased} - the cited line has drifted`)
+  const CITATIONS = [
+    // cited line + its marker  <---  citing line + the reference it carries
+    { cited: "README.md", at: 129, marker: "render` must never throw",
+      from: "init.js", fromAt: 280, ref: "README:129", what: "the render-safety law" },
+    { cited: "README.md", at: 129, marker: "wiped above 256 entries",
+      from: "init.js", fromAt: 357, ref: "README:129", what: "the cache-wipe fact behind MAX_CACHE_ENTRIES" },
+    { cited: "README.md", at: 137, marker: "console.*` diagnostics are invisible",
+      from: "init.js", fromAt: 300, ref: "README:137", what: "the console-only diagnostics channel" },
+    { cited: "CHANGELOG.md", at: 141, marker: "01:53:57.846Z",
+      from: "README.md", fromAt: 109, ref: "CHANGELOG.md:141-143", what: "the fixture prompt instant (full 0.2.2 record)" },
+    { cited: "CHANGELOG.md", at: 142, marker: "02:26:49.495Z",
+      from: "README.md", fromAt: 109, ref: "CHANGELOG.md:141-143", what: "the fixture end instant (full 0.2.2 record)" },
+    { cited: "CHANGELOG.md", at: 11, marker: "1797560809495",
+      from: "README.md", fromAt: 109, ref: "CHANGELOG.md:10-12", what: "the fixture end epoch ms (0.2.3 restatement)" },
+    // Registered by the re-gate: this pair WAS the drift it caught (the
+    // accepted-residue bullet cited the row-cap declaration one line off) and it
+    // was in no table at all - hence the note above on unregistered citations.
+    { cited: "turn-end.js", at: 70, marker: "MAX_ROWS = 1000",
+      from: "README.md", fromAt: 109, ref: "turn-end.js:70", what: "the accepted-residue row cap" },
+  ]
+  const citedFileCache = {}
+  const linesOf = (rel) => (citedFileCache[rel] = citedFileCache[rel] || citedDoc(rel))
+  const lineHas = (rel, oneBased, needle) => (linesOf(rel)[oneBased - 1] || "").includes(needle)
+  for (const c of CITATIONS) {
+    assert(
+      lineHas(c.cited, c.at, c.marker),
+      `citation guard (cited side): ${c.what} - the cited line of ${c.cited} must still read "${c.marker}"`,
+    )
+    assert(
+      lineHas(c.from, c.fromAt, c.ref),
+      `citation guard (citing side): ${c.what} - ${c.from} must still carry the ${c.cited} reference it is registered as`,
+    )
   }
-  citedAt(readmeLines, 129, "render` must never throw", "README:129 (init.js/turn-end.js render-safety law citation)")
-  citedAt(readmeLines, 129, "wiped above 256 entries", "README:129 (cache-wipe fact behind init.js MAX_CACHE_ENTRIES)")
-  citedAt(readmeLines, 137, "console.*` diagnostics are invisible", "README:137 (console-only channel cited from init.js)")
-  citedAt(changelogLines, 141, "01:53:57.846Z", "CHANGELOG:141-143 (README:109 fixture provenance, full 0.2.2 record)")
-  citedAt(changelogLines, 142, "02:26:49.495Z", "CHANGELOG:142 (the fixture end instant in the full record)")
-  citedAt(changelogLines, 11, "1797560809495", "CHANGELOG:10-12 (README:109 fixture provenance, 0.2.3 restatement)")
-  // The guard must be seen to say no, or its yes is worth nothing: the same
-  // probe pointed one line off its anchor MUST fail.
-  const probeAt = (lines, oneBased, marker) => (lines[oneBased - 1] || "").includes(marker)
+  // The guard must be seen to say no, or its yes is worth nothing. Control 1
+  // (cited side): the same probe aimed one line off its anchor MUST miss, and
+  // hold at the anchored line. Control 2 (citing side): a COPY of the citing
+  // line with its reference repointed at a phantom line MUST fail the probe
+  // while the real line passes it - the direction the one-way guard could not
+  // see, so its control is the one that has to be new.
   assert(
-    probeAt(readmeLines, 130, "render` must never throw") === false && probeAt(readmeLines, 129, "render` must never throw") === true,
-    "citation guard positive control: the probe FIRES a failure when aimed one line off, and holds at the anchored line",
+    lineHas("README.md", 130, "render` must never throw") === false &&
+      lineHas("README.md", 129, "render` must never throw") === true,
+    "citation guard positive control: the cited-side probe FIRES a failure when aimed one line off, and holds at the anchored line",
+  )
+  const capRow = CITATIONS[CITATIONS.length - 1]
+  const citingCopy = linesOf(capRow.from).slice()
+  citingCopy[capRow.fromAt - 1] = citingCopy[capRow.fromAt - 1].replace(capRow.ref, capRow.ref.replace(/:\d+$/, ":9999"))
+  assert(
+    citingCopy[capRow.fromAt - 1].includes(capRow.ref) === false &&
+      lineHas(capRow.from, capRow.fromAt, capRow.ref) === true,
+    "citation guard positive control: the citing-side probe FIRES on a copy whose reference is repointed at a phantom line, and holds on the real one",
   )
 }
 

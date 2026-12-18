@@ -165,10 +165,16 @@ function turnEndFrom(rows, anchorId) {
 //     (same charset encodeURIComponent leaves alone);
 //   - everything else becomes its UTF-8 bytes in %XX, via explicit bit
 //     arithmetic - no unescape/escape/Buffer/TextEncoder/fromCodePoint, no
-//     global assumed at all. A lone surrogate encodes CESU-8-style as three
-//     bytes where the JS global would throw URIError: total beats exact for
-//     values no real session id or opaque cursor ever holds (both observed
-//     forms are ASCII);
+//     global assumed at all. Above U+FFFF the encoding is CESU-8-style for
+//     WELL-FORMED PAIRS AS WELL AS for lone surrogates - one %XX triplet per
+//     UTF-16 code unit - where the JS global emits one correct 4-byte sequence
+//     for a pair (U+1F600: %F0%9F%98%80) and throws URIError on a lone one.
+//     Above the BMP, then, this function is TOTAL rather than exact, and the
+//     divergence is pinned by the enc 14-17 legs in test/options.test.cjs
+//     (U+1F600 -> %ED%A0%BD%ED%B8%80) so no future reader rediscovers it.
+//     Accepted because the fallback runs only where the host lacks
+//     Server.EncodeUri, and the values it is handed there - a session id, an
+//     opaque cursor token - are ASCII on every observed wire;
 //   - non-string input yields "" - a throw here would be the very bug.
 const HEX = "0123456789ABCDEF"
 
